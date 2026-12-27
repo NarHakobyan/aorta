@@ -263,13 +263,81 @@ test "what no entity can describe is left alone and listed" {
                 ALTER TABLE posts ADD CONSTRAINT posts_views_positive CHECK (views >= 0);
                 CREATE FUNCTION nothing() RETURNS trigger LANGUAGE plpgsql AS $$$$ BEGIN RETURN NEW; END $$$$;
                 CREATE TRIGGER posts_nothing BEFORE INSERT ON posts FOR EACH ROW EXECUTE FUNCTION nothing();
+                ALTER TABLE posts ADD COLUMN search text GENERATED ALWAYS AS (lower(slug)) STORED;
+                ALTER TABLE posts ADD COLUMN number bigint GENERATED ALWAYS AS IDENTITY;
+                CREATE INDEX posts_by_search ON posts (search);
                 """)?
             let found = compare(tables(), [])?
             assert found.up == []
-            for name in ["forgotten", "popular", "posts_slug_lower", "posts_unseen", "posts_views_down", "posts_views_positive", "posts_nothing"] {
+            assert found.down == []
+            for name in ["posts.search", "posts.number", "posts_by_search", "forgotten", "popular", "posts_slug_lower", "posts_unseen", "posts_views_down", "posts_views_positive", "posts_nothing"] {
                 assert found.left_alone.any({ l => l.contains(name) })
             }
-            assert found.left_alone.len() == 7
+            assert found.left_alone.len() == 10
+        }
+    }
+}
+
+/// Three more ways to say the type of an enum's column.
+@derive(Copy, Entity)
+@Entity(table: "moods")
+struct Mood {
+    id: aorta.Id,
+    @Entity(sql_type: "varchar(20)")
+    short: Role,
+    @Entity(sql_type: "mood")
+    shared: Role,
+    @Entity(sql_type: "mood")
+    again: Option<Role>,
+}
+
+test "an enum can be stored as another type, or as one made by hand" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script("CREATE TYPE mood AS ENUM ('USER', 'ADMIN', 'GUEST')")?
+            let first = next([], [Mood.table()], "first")?
+            let _ = migrate([first.clone()])?
+            assert compare([Mood.table()], [first.clone()])?.is_empty()
+            let made = Mood.insert(Mood.New { short: .Admin, shared: .User })?
+            assert made.short == .Admin && made.shared == .User && made.again is .None
+            assert sql"SELECT short FROM moods".scalar<str>()? == "ADMIN"
+            // The type stays when the table goes, because no migration made it.
+            assert revert([first.clone()])? is .Some(_)
+            assert sql"SELECT to_regtype('mood') IS NOT NULL".scalar<bool>()?
+        }
+    }
+}
+
+priv fn library(key: str, key_type: str) -> Vec<Table> {
+    [
+        Table { name: "authors", columns: [TableColumn { name: "id", sql_type: key_type.clone() }, TableColumn { name: "code", sql_type: "text" }], key: Rule { columns: [key.clone()] } }
+        Table { name: "books", columns: [TableColumn { name: "id", sql_type: "uuid" }, TableColumn { name: "author", sql_type: key_type.clone() }], key: Rule { columns: ["id"] }, links: [Link { columns: ["author"], table: "authors", keys: [key.clone()] }] }
+    ]
+}
+
+test "a key can change while other tables refer to it" {
+    provide { std.sys.Host } {
+        // Its type, and then which column it is. The table it's in sorts before the one that refers to it.
+        for (before, after) in [(library("id", "uuid"), library("id", "text")), (library("id", "text"), library("code", "text"))] {
+            let db = TestDatabase.open()?
+            defer db.close()?
+            provide { sql.pg.Pooled(db.pool) } {
+                let first = next([], before, "first")?
+                let _ = migrate([first.clone()])?
+                let was = shape(db.schema)?
+                let second = next([first.clone()], after, "second")?
+                let all: Vec<Migration> = [first.clone(), second.clone()]
+                let ran = try migrate(all)
+                if !(ran is .Ok(1)) { let _ = dbg(second.up.clone()) }
+                assert ran is .Ok(1)
+                assert compare(after, all)?.is_empty()
+                let undone = try revert(all)
+                if undone is .Err(_) { let _ = dbg(second.down.clone()) }
+                assert undone is .Ok(_)
+                assert shape(db.schema)? == was
+            }
         }
     }
 }

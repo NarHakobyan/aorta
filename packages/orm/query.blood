@@ -62,11 +62,7 @@ priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"",
 
 /// Holds for rows related to a row for which `c` holds: `Post.r().author.has(User.c().email.eq(email))`.
 pub fn Rel.has<E: Entity, R: Entity>(r: Rel<E, R>, c: Condition<R>) -> Condition<E> {
-    // Both sides rule out NULL, so that `none_of` turns this around exactly.
-    let mine = column_of(E.table_name(), r.mine)
-    let theirs = column_of(R.table_name(), r.theirs)
-    let matching = sql.where_all([sql"$theirs IS NOT NULL", c.made.clone()])
-    Condition { made: sql"$mine IS NOT NULL AND $mine IN (SELECT $theirs FROM ${sql.ident(R.table_name())} $matching)" }
+    Condition { made: sql"${column_of(E.table_name(), r.mine)} IN (SELECT ${column_of(R.table_name(), r.theirs)} FROM ${sql.ident(R.table_name())} ${sql.where_clause(c.made)})" }
 }
 
 /// Holds for rows with any related row.
@@ -81,7 +77,8 @@ pub fn any_of<E: Entity>(conditions: [Condition<E>]) -> Condition<E> { Condition
 /// Holds when none of `conditions` holds.
 pub fn none_of<E: Entity>(conditions: [Condition<E>]) -> Condition<E> {
     let any = sql.or_all([c.made.clone() for c in conditions])
-    Condition { made: if any.is_empty() { any } else { sql"NOT ($any)" } }
+    // Where a column is NULL a comparison is neither true nor false, and so it doesn't hold.
+    Condition { made: if any.is_empty() { any } else { sql"($any) IS NOT TRUE" } }
 }
 
 /// The condition `f` makes from `value`, or one that says nothing when there's no value.

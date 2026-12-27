@@ -21,7 +21,7 @@ pub struct TableColumn {
     pub was: str = "",
     /// As SQL, such as `text`. A name of an enum type is quoted.
     pub sql_type: str,
-    /// The values of its enum type, or empty for any other type.
+    /// The values of the enum type made for it, or empty for any other type.
     pub choices: Vec<str> = [],
     pub nullable: bool = false,
     /// As SQL, or empty.
@@ -68,8 +68,10 @@ pub fn aorta.orm.internal.table(name: str, was: str, key: str, columns: Vec<Tabl
 /// For derived code: `said` is what the attributes say, and the field's type `F` says the rest.
 pub fn aorta.orm.internal.table_column<F: Column>(table: str, said: TableColumn) -> TableColumn {
     let kind = F.kind()
+    // A type that was said is there already, even for an enum.
+    if said.sql_type != "" { return TableColumn { nullable: kind.nullable, ..said.clone() } }
     let own = if kind.choices.is_empty() { kind.sql_type.clone() } else { quoted_name("${table}_${said.name}_enum") }
-    TableColumn { sql_type: if said.sql_type == "" { own } else { said.sql_type.clone() }, choices: kind.choices.clone(), nullable: kind.nullable, ..said.clone() }
+    TableColumn { sql_type: own, choices: kind.choices.clone(), nullable: kind.nullable, ..said.clone() }
 }
 
 /// For derived code.

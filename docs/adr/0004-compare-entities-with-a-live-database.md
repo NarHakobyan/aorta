@@ -11,4 +11,4 @@
 
 - Comparing needs a database on which every migration has run, and refuses otherwise, because the difference would be wrong.
 - The database user needs the right to create a schema. Only developers and CI compare, not the running application.
-- What an entity can't describe, such as a view, is listed and never dropped.
+- What an entity can't describe, such as a view, is listed, and no statement drops it. PostgreSQL still drops a check rule or an index along with a column it's about, and the migration says so.

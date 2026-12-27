@@ -72,6 +72,8 @@ test "a column that allows NULL is compared with plain values" {
             assert ada.id == id_of(1) && ada.role == .Admin
             assert [u.id for u in User.query().filter(User.c().email.is_null()).all()?] == [id_of(3)]
             assert User.query().filter(User.c().email.is_not_null()).count()? == 2
+            // Cy has no email, so Cy isn't Ada either.
+            assert [u.id for u in User.query().filter(none_of([User.c().email.eq("ada@example.com")])).order(User.c().id, .Asc).all()?] == [id_of(2), id_of(3)]
         }
     }
 }

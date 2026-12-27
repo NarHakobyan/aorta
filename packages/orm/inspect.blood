@@ -61,7 +61,7 @@ priv fn others_in(schema: str, tables: Vec<str>) -> Vec<str> needs { sql.Db } fa
     let out: Vec<str> = []
     for r in rules_in_schema(schema)? { if (r.kind == "c" || r.kind == "x") && tables.contains(r.table_name) { out.push("the check rule ${r.name} on ${r.table_name}") } }
     for x in indexes_in(schema)? { if x.special && tables.contains(x.table_name) { out.push("the index ${x.name} on ${x.table_name}") } }
-    for c in columns_in(schema)? { if c.special && tables.contains(c.table_name) { out.push("how ${c.table_name}.${c.name} gets its values") } }
+    for c in columns_in(schema)? { if c.special && tables.contains(c.table_name) { out.push("${c.table_name}.${c.name}, which the database fills in itself") } }
     for o in other_things_in(schema)? {
         if o.what == "view" { out.push("the view ${o.name}") } else if tables.contains(o.table_name) { out.push("the trigger ${o.name} on ${o.table_name}") }
     }

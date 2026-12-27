@@ -250,7 +250,8 @@ if !found.is_empty() {
 
 - **Every migration has to have run** before anything can be compared, and the database user needs the right to create a schema.
 - **Renames are never guessed.** Mark the new name with `was: "old_name"`, or the old column is dropped and its values with it. `found.warnings` says what a migration could lose or fail on.
-- **`found.left_alone`** lists what no entity describes, such as views, triggers, check rules, special indexes and tables without an entity.
+- **`found.left_alone`** lists what no entity describes, such as views, triggers, check rules, special indexes, columns the database fills in itself, and tables without an entity. Nothing drops those, except that PostgreSQL drops check rules and indexes along with a column they're about.
+- **A rule keeps its name** when its column is renamed. If a new column later takes the old name with a rule of the same kind, the names collide and the migration fails without changing anything. Rename the old rule by hand first.
 - **Undoing** brings a dropped column back without its values. If the table has rows, the column then allows `NULL`.
 
 Compare in a test too, so that nobody forgets a migration. [blood-server](https://github.com/NarHakobyan/blood-server) does, and has the command-line program.
