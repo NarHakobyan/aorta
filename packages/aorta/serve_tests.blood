@@ -1,11 +1,11 @@
 namespace aorta
 
 test "a port already in use is reported, not trapped" {
-    provide { std.sys.Host, Authenticator.Spelled, App.Posts } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Authenticator.Spelled, App.Posts } {
         let held = http.listen(0)?
         defer { std.sys.Net.close(move held) ?? () }
         let port = std.sys.Net.local_port(held)?
-        let refused = try { serve(port)?; false } catch { std.sys.IoError { .. } => true, _ => ? }
+        let refused = try { serve(Options { port })?; false } catch { std.sys.IoError { .. } => true, _ => ? }
         assert refused
     }
 }

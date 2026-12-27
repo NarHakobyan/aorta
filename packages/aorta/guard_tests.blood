@@ -28,7 +28,7 @@ layer Posts.Fake: Posts needs { CurrentUser } {
 
 /// Reads `Authorization: Bearer <id>:<role>,<role>`.
 layer Authenticator.Spelled: Authenticator {
-    fn authenticate(req: http.Request) -> Option<User> {
+    fn authenticate(req: http.Request) -> Option<User> fails { Unavailable } {
         let .Some(token) = req.bearer() else { return .None }
         let parts = token.split(":")
         if parts.len() != 2 { return .None }
@@ -37,12 +37,9 @@ layer Authenticator.Spelled: Authenticator {
 }
 
 layer App.Posts: App {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        provide { CurrentUser.Of(.None), Posts.Fake, Posts.Http.App } { http.App.routes(mut b)? }
-    }
     fn guards() -> Guards fails { GuardError } { Guards.new(Posts.Http.contract(), Posts.access_rules())? }
-    fn handle(mut req: http.Request, user: Option<User>) -> http.Response {
-        provide { CurrentUser.Of(user), Posts.Fake, Posts.Http.App } { http.App.handle(mut req) }
+    fn run(mut call: Call) {
+        provide { CurrentUser.Of(call.user()), Posts.Fake, Posts.Http.App } { call.run() }
     }
 }
 
@@ -91,5 +88,18 @@ test "HEAD follows the rule of the GET route it stands for" {
         assert call(http.TestReq.head("/posts/1"))?.status == 401
         assert call(http.TestReq.head("/posts/1").bearer("ada:"))?.status == 200
         assert call(http.TestReq.head("/posts"))?.status == 200
+    }
+}
+
+/// Can't reach wherever it keeps its users.
+layer Authenticator.Down: Authenticator {
+    fn authenticate(_req: http.Request) -> Option<User> fails { Unavailable } { fail Unavailable {} }
+}
+
+test "not knowing who someone is isn't the same as nobody being there" {
+    provide { Authenticator.Down, App.Posts } {
+        let res = call(http.TestReq.get("/posts/1").bearer("ada:"))?
+        assert res.status == 503
+        assert res.content_type() is .Some("application/problem+json")
     }
 }

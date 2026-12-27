@@ -1,0 +1,127 @@
+/// An application, and the calls that run it.
+namespace aorta
+
+/// An application: which routes it has, who may call them, and how to run it for one request.
+pub shareable service App {
+    /// The access rule of every route.
+    fn guards() -> Guards fails { GuardError }
+    /// Provides everything one request needs, the root controller's `Http.App` included, and runs
+    /// `call` inside it: `provide { aorta.CurrentUser.Of(call.user()), AppModule } { call.run() }`.
+    ///
+    /// Also runs once at startup, to learn the routes. What's provided here is rebuilt for every
+    /// request and used by several workers at once, so state that outlives a request, such as a
+    /// connection pool, is a parameter of the application's own layer.
+    fn run(mut call: Call)
+}
+
+/// One run of an [[App]]: either learning its routes, or answering one request.
+pub struct Call {
+    priv builder: Option<http.RouterBuilder>,
+    priv request: Option<http.Request>,
+    priv user: Option<User>,
+    priv answer: Option<http.Response>,
+    priv conflict: Option<http.RouteConflict>,
+}
+
+/// The user this call runs for, to provide as [[CurrentUser.Of]].
+pub fn Call.user(c: Call) -> Option<User> { c.user.clone() }
+
+/// Runs the provided `http.App` for this call.
+pub fn Call.run(mut c: Call) needs { http.App } {
+    let request = std.mem.replace(mut c.request, Option<http.Request>.None)
+    let builder = std.mem.replace(mut c.builder, Option<http.RouterBuilder>.None)
+    match move request {
+        .Some(found) => {
+            let req = move found
+            c.answer = .Some(http.App.handle(mut req))
+        }
+        .None => {}
+    }
+    match move builder {
+        .Some(found) => {
+            let b = move found
+            c.conflict = (try http.App.routes(mut b)).err()
+            c.builder = .Some(move b)
+        }
+        .None => {}
+    }
+}
+
+/// A route the server registers: which one of the application's routes it is, and how to match it.
+priv struct Route {
+    id: u32,
+    method: http.Method,
+    path: str,
+    max_body: Option<u64>,
+}
+
+/// Runs the application once to learn its routes, and checks that `guards` cover exactly those.
+priv fn learn_routes(guards: Guards) -> Vec<Route> needs { App } fails { GuardError, http.RouteConflict } {
+    let call = Call { builder: .Some(http.RouterBuilder.new()), request: .None, user: .None, answer: .None, conflict: .None }
+    App.run(mut call)
+    if call.conflict is .Some(conflict) { fail conflict.clone() }
+    let built = std.mem.replace(mut call.builder, Option<http.RouterBuilder>.None) ?? http.RouterBuilder.new()
+    let router = built.compile()?
+    let routes: Vec<Route> = []
+    for endpoint in guards.endpoints {
+        let .Some(id) = route_id(router, endpoint) else { fail GuardError { route: route_key(endpoint.method, endpoint.path) } }
+        routes.push(Route { id, method: endpoint.method, path: endpoint.path.clone(), max_body: endpoint.max_body })
+    }
+    if router.len() > routes.len() {
+        for id in 0..router.len() {
+            if !routes.any({ r => r.id.to_u64() == id }) {
+                fail GuardError { route: match router.route_pattern(id.to_u32()) { .Some(path) => path.to_owned(), .None => "" } }
+            }
+        }
+    }
+    routes
+}
+
+/// The id `router` gave `endpoint`. A route's own pattern matches that route and no other.
+priv fn route_id(router: http.Router, endpoint: http.EndpointContract) -> Option<u32> {
+    let spans: [http.ParamSpan; 16] = [http.ParamSpan { off: 0, len: 0 }; 16]
+    let .Found { index, .. } = router.match_bytes(endpoint.method, std.bytes.of_str(endpoint.path), mut spans) else { return .None }
+    let id = index.to_u32()
+    match router.route_pattern(id) {
+        .Some(path) => if path == endpoint.path { .Some(id) } else { .None }
+        .None => .None
+    }
+}
+
+/// Answers `req`: applies its route's access rule, and runs the application if that allows it.
+priv fn answer(guards: Guards, mut req: http.Request) -> http.Response needs { App, Authenticator } {
+    if http.unmatched_response(req) is .Some(unmatched) { return unmatched }
+    let .Some(rule) = rule_for(guards, req) else { return http.Response.status_problem(500) }
+    let user = Authenticator.authenticate(req) catch { Unavailable {} => return http.Response.status_problem(503) }
+    match verdict(rule, user) {
+        .Allow => run_request(mut req, user)
+        .SignInFirst => http.Response.status_problem(401)
+        .Forbid => http.Response.status_problem(403)
+    }
+}
+
+priv fn run_request(mut req: http.Request, user: Option<User>) -> http.Response needs { App } {
+    let emptied = http.Request.from_wire(req.wire(), std.bytes.Bytes.new())
+    let call = Call { builder: .None, request: .Some(std.mem.replace(mut req, move emptied)), user: user.clone(), answer: .None, conflict: .None }
+    App.run(mut call)
+    std.mem.replace(mut call.answer, Option<http.Response>.None) ?? http.Response.status_problem(500)
+}
+
+/// The server's side of the application, on the thread that reads and writes connections. Every
+/// route goes to a worker, because a handler that waits for a database would stop the whole server
+/// here. Without workers, as in [[call]], it answers in place.
+priv layer Front(guards: Guards, routes: Vec<Route>): http.Exchange needs { App, Authenticator } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        for r in routes { b.add(r.method, r.path, r.id, http.RoutePolicy { body_plan: .Worker { max_bytes: r.max_body } })? }
+    }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(answer(guards, mut req))
+    }
+}
+
+/// Answers requests on the worker threads.
+priv layer Worker(guards: Guards): http.WorkerHandler needs { App, Authenticator } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(answer(guards, mut req))
+    }
+}

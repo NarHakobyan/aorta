@@ -1,15 +1,16 @@
 namespace aorta
 
-/// An app whose guards come from `contract` and `access_rules`, whatever its real routes are.
+/// An app that always runs Posts, whatever its guards say.
 layer App.Mismatched(contract: http.ApiContract, access_rules: AccessRules): App {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { let _ = Posts.Http.Routes.register(mut b, 0)? }
     fn guards() -> Guards fails { GuardError } { Guards.new(contract, access_rules)? }
-    fn handle(mut _req: http.Request, _user: Option<User>) -> http.Response { http.Response.text(200, "reached") }
+    fn run(mut call: Call) {
+        provide { CurrentUser.Of(call.user()), Posts.Fake, Posts.Http.App } { call.run() }
+    }
 }
 
 priv fn start_error(contract: http.ApiContract, access_rules: AccessRules) -> Option<GuardError> {
     provide { Authenticator.Spelled, App.Mismatched(contract, access_rules) } {
-        try { let _ = call(http.TestReq.get("/posts"))?; .None } catch { e => .Some(e) }
+        try { let _ = call(http.TestReq.get("/posts"))?; .None } catch { GuardError { route } => .Some(GuardError { route }), _ => .None }
     }
 }
 
@@ -38,10 +39,34 @@ test "an app with a rule for no route doesn't start" {
     assert start_error(Posts.Http.contract(), rules) is .Some(GuardError { route: "extra" })
 }
 
-test "a route the guard doesn't know never reaches the app" {
-    provide { Authenticator.Spelled, App.Mismatched(Reports.Http.contract(), Reports.access_rules()) } {
-        let res = call(http.TestReq.get("/posts").bearer("ada:admin"))?
-        assert res.status == 500
-        assert !res.body_text()?.contains("reached")
+test "an app that runs other controllers than its guards describe doesn't start" {
+    assert start_error(Reports.Http.contract(), Reports.access_rules()) is .Some(GuardError { route: "GET /" })
+}
+
+/// Its guards describe Drafts only, but it runs a site that also has other routes.
+layer App.Wider: App {
+    fn guards() -> Guards fails { GuardError } { Guards.new(Pair.Http.contract(), Pair.access_rules())? }
+    fn run(mut call: Call) { provide { App.Extra } { call.run() } }
+}
+
+@derive(http.Api, Guarded)
+service Pair {
+    @http.get(path: "/one")
+    @aorta.public
+    fn one() -> str
+}
+
+layer App.Extra: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/one", 0)?
+        b.add(.Get, "/secret", 1)?
+    }
+    fn handle(mut _req: http.Request) -> http.Response { http.Response.text(200, "reached") }
+}
+
+test "an app with a route its guards don't mention doesn't start" {
+    provide { Authenticator.Spelled, App.Wider } {
+        let err: Option<str> = try { let _ = call(http.TestReq.get("/one"))?; .None } catch { GuardError { route } => .Some(route), _ => .None }
+        assert err is .Some("/secret")
     }
 }

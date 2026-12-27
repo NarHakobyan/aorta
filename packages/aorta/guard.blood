@@ -10,7 +10,10 @@ pub struct GuardError { pub route: str }
 ///
 /// Keyed by method and full path, not by `http`'s route ids: the router numbers a controller's own
 /// routes before its mounts, while a contract lists both in the order they're written.
-pub struct Guards { priv rules: Map<str, Rule> }
+pub struct Guards {
+    priv rules: Map<str, Rule>,
+    priv endpoints: Vec<http.EndpointContract>,
+}
 
 /// Pairs the routes of the root controller's `contract` with its `access_rules`. Both list them
 /// in the order they're written, so a pair with different operations, or from different
@@ -27,14 +30,14 @@ pub fn Guards.new(contract: http.ApiContract, access_rules: AccessRules) -> Guar
     if access_rules.routes.get_view(contract.endpoints.len()) is .Some(extra) {
         fail GuardError { route: extra.operation.clone() }
     }
-    Guards { rules }
+    Guards { rules, endpoints: contract.endpoints.clone() }
 }
 
 priv fn route_key(method: http.Method, path: str) -> str { "${http.method_name(method)} $path" }
 
 /// The rule of the route `req` matched, or `.None` when these guards don't know that route.
 /// `http` answers `HEAD` from the `GET` route, so `HEAD` follows that route's rule.
-priv fn Guards.rule_for(g: Guards, req: http.Request) -> Option<Rule> {
+priv fn rule_for(g: Guards, req: http.Request) -> Option<Rule> {
     let .Some(path) = req.route_pattern() else { return .None }
     if g.rules.lookup(route_key(req.method(), path)) is .Some(rule) { return .Some(rule) }
     if req.method() is .Head { g.rules.lookup(route_key(.Get, path)) } else { .None }
@@ -49,38 +52,5 @@ priv fn verdict(rule: Rule, user: Option<User>) -> Verdict {
     match rule {
         .Public | .SignedIn => .Allow
         .AnyRole { roles } => if roles.any({ role => someone.roles.contains(role) }) { .Allow } else { .Forbid }
-    }
-}
-
-/// An application: its routes, its access rules, and how to run one request for one user.
-///
-/// All three must come from the same root controller. The guard checks a request by its path, but
-/// the root controller then runs it by route number, so a `handle` with other controllers than
-/// `routes` would run a route nobody checked. Provide the same bundle in both.
-pub service App {
-    /// Registers the root controller's routes: `http.App.routes(mut b)?` inside the bundle that
-    /// `handle` provides, with `CurrentUser.Of(.None)`.
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict }
-    /// The access rule of every route in `routes`.
-    fn guards() -> Guards fails { GuardError }
-    /// Runs `req`, which the guard has already let through, on behalf of `user`.
-    fn handle(mut req: http.Request, user: Option<User>) -> http.Response
-}
-
-/// Puts the guard in front of the provided [[App]]. A request reaches `App.handle` only when its
-/// route's access rule allows its user. Private, so that [[serve]] and [[call]] are the only ways
-/// in and neither can leave it out.
-priv layer Guard(guards: Guards): http.App needs { App, Authenticator } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { App.routes(mut b)? }
-
-    fn handle(mut req: http.Request) -> http.Response {
-        if http.unmatched_response(req) is .Some(answer) { return answer }
-        let .Some(rule) = guards.rule_for(req) else { return http.Response.status_problem(500) }
-        let user = Authenticator.authenticate(req)
-        match verdict(rule, user) {
-            .Allow => App.handle(mut req, user)
-            .SignInFirst => http.Response.status_problem(401)
-            .Forbid => http.Response.status_problem(403)
-        }
     }
 }
