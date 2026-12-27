@@ -1,0 +1,79 @@
+namespace aorta.orm
+
+priv fn notes() -> Vec<Migration> {
+    [
+        Migration { version: 1, name: "create_notes", up: "CREATE TABLE notes (id bigint PRIMARY KEY, body text NOT NULL)", down: "DROP TABLE notes" }
+        Migration {
+            version: 2
+            name: "add_marks"
+            up: "ALTER TABLE notes ADD COLUMN mark text NOT NULL DEFAULT 'a;b'; INSERT INTO notes (id, body) VALUES (1, 'x')"
+            // Semicolons in texts, comments and function bodies don't end a statement.
+            down: """
+                -- Takes the note back; then the column.
+                DELETE FROM notes WHERE mark = 'a;b';
+                DO $$$$ BEGIN PERFORM 1; END $$$$;
+                ALTER TABLE notes DROP COLUMN mark -- done; really
+                """
+        }
+    ]
+}
+
+test "migrations run once each, and are listed once they have" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+        provide { sql.pg.Pooled(db.pool) } {
+            assert applied()?.is_empty()
+            assert migrate(notes())? == 2
+            assert applied()? == [1, 2]
+            assert migrate(notes())? == 0
+            assert sql"SELECT mark FROM notes".scalar<str>()? == "a;b"
+        }
+    }
+}
+
+test "undoing takes back the newest migration, whatever its SQL contains" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+        provide { sql.pg.Pooled(db.pool) } {
+            let _ = migrate(notes())?
+            assert revert(notes())? == .Some("add_marks")
+            assert applied()? == [1]
+            assert sql"SELECT count(*) FROM notes".scalar<i64>()? == 0
+            assert revert(notes())? == .Some("create_notes")
+            assert applied()?.is_empty()
+            assert revert(notes())? is .None
+            assert migrate(notes())? == 2
+        }
+    }
+}
+
+test "an undo that fails halfway changes nothing" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+        provide { sql.pg.Pooled(db.pool) } {
+            let broken = notes()
+            broken[1].down = "DELETE FROM notes; DROP TABLE missing"
+            let _ = migrate(broken)?
+            assert (try revert(broken)) is .Err(_)
+            assert applied()? == [1, 2]
+            assert sql"SELECT count(*) FROM notes".scalar<i64>()? == 1
+        }
+    }
+}
+
+test "a migration that isn't in the list can't be undone" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+        provide { sql.pg.Pooled(db.pool) } {
+            let _ = migrate(notes())?
+            let short = notes()
+            short.truncate(1)
+            assert (try revert(short)) is .Err(.MigrationMismatch { version: 2 })
+            assert applied()? == [1, 2]
+        }
+    }
+}
