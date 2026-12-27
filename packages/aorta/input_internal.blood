@@ -127,7 +127,8 @@ pub const aorta.internal.ERRORS_FIELD: str = "aorta.errors"
 
 pub fn aorta.internal.absent<T>() -> T fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "a value", found: .Missing } }
 
-pub fn aorta.internal.from_pairs<T: aorta.Input>(pairs: [(str, str)]) -> T fails { http.QueryError } {
+/// Fields sent as text, as one object. A name given several times becomes a list.
+priv fn object_from(pairs: [(str, str)]) -> std.json.Value {
     let keys: Vec<str> = []
     let values: Vec<std.json.Value> = []
     for (key, value) in pairs {
@@ -143,8 +144,12 @@ pub fn aorta.internal.from_pairs<T: aorta.Input>(pairs: [(str, str)]) -> T fails
             }
         }
     }
+    .Object { keys: move keys.items, values: move values.items }
+}
+
+pub fn aorta.internal.from_pairs<T: aorta.Input>(pairs: [(str, str)]) -> T fails { http.QueryError } {
     let errors = no_errors()
-    let raw = whole(.Object { keys: move keys.items, values: move values.items }, true)
+    let raw = whole(object_from(pairs), true)
     match move T.read(raw, mut errors) {
         .Some(v) => move v
         .None => { fail http.QueryError.InvalidField { name: "${aorta.internal.ERRORS_FIELD}${std.json.encode(errors.found)}", detail: "" } }

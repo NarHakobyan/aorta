@@ -11,6 +11,8 @@ pub struct Options {
     pub workers: u64 = 4,
     /// How long open requests get to finish once the server is asked to stop.
     pub drain_ms: u64 = 5000,
+    /// The largest request body to accept, in bytes. Raise it for uploads.
+    pub max_body: u64 = 1_048_576,
     /// Which other sites may call this one from a browser. `.None` allows none.
     pub cors: Option<http.CorsConfig> = .None,
     /// Compress long text responses for clients that accept gzip.
@@ -37,7 +39,7 @@ pub fn serve(options: Options) needs { App, Authenticator, RateLimiter, std.Log,
     defer signals.close() ?? ()
     let pool = http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: options.workers + 1024 }, workers: options.workers })?
     defer pool.release()
-    let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: options.addr, port: options.port, drain_ms: options.drain_ms })?
+    let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: options.addr, port: options.port, drain_ms: options.drain_ms, config: http.Config { max_body: options.max_body } })?
     defer handle.release()
     provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, Worker(guards, options), Front(guards, routes, options) } {
         scope {
@@ -58,5 +60,5 @@ pub fn call(req: http.TestReq) -> http.TestRes needs { App, Authenticator } fail
 pub fn call_with(options: Options, req: http.TestReq) -> http.TestRes needs { App, Authenticator, RateLimiter, std.Log, std.sys.Clock } fails { GuardError, http.RouteConflict } {
     let guards = App.guards()?
     let routes = learn_routes(guards)?
-    provide { Front(guards, routes, options) } { http.call_exchange(req) }
+    provide { Front(guards, routes, options) } { http.call_exchange(req, http.Config { max_body: options.max_body }) }
 }

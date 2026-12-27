@@ -1,0 +1,143 @@
+/// Reading forms, with or without files.
+namespace aorta
+
+/// A file sent with a form.
+pub struct Upload {
+    /// The form field it was sent as.
+    pub field: str,
+    /// What the client calls it. Never use it as a path.
+    pub filename: str,
+    /// What the client says it is. Check the bytes before believing it.
+    pub content_type: str,
+    pub bytes: Vec<u8>,
+}
+
+/// A form's fields, validated as `T`, and its files.
+pub struct Form<T> { pub value: T, pub files: Vec<Upload> }
+
+/// More parts than any real form has.
+priv const MAX_PARTS: u64 = 200
+
+/// Reads a `multipart/form-data` body, or a JSON body without files, as `T`. For a route that takes
+/// uploads: `@http.request(req) fn register(req: http.Request) -> ..`.
+///
+/// Refuses with 422 like any other [[Input]] when fields are wrong, with 400 when the form itself
+/// is broken, and with 415 when the body is neither a form nor JSON.
+pub fn read_form<T: Input>(req: http.Request) -> Form<T> needs { Refusals } fails { Refused } {
+    let kind = req.header("Content-Type") ?? ""
+    if std.text.ascii_lower_str(kind).starts_with("application/json") {
+        let value = std.json.Value.parse_bytes(req.body_bytes()) catch { std.json.Bad { .. } => fail refuse(400, "error.malformedJson") }
+        return Form { value: checked<T>(whole(value, false))?, files: [] }
+    }
+    if !std.text.ascii_lower_str(kind).starts_with("multipart/form-data") { fail refuse(415, "error.unsupportedMediaType") }
+    let .Some(parts) = parts_of(req.body_bytes(), boundary_of(kind)) else { fail refuse(400, "error.malformedForm") }
+    let fields: Vec<(str, str)> = []
+    let files: Vec<Upload> = []
+    for part in parts {
+        if part.filename is .Some(filename) {
+            files.push(Upload { field: part.name.clone(), filename: filename.clone(), content_type: part.content_type.clone(), bytes: part.bytes.clone() })
+        } else {
+            let text = std.bytes.to_str(part.bytes) catch { std.Malformed { .. } => fail refuse(400, "error.malformedForm") }
+            fields.push((part.name.clone(), text))
+        }
+    }
+    Form { value: checked<T>(whole(object_from(fields), true))?, files }
+}
+
+priv fn checked<T: Input>(raw: Raw) -> T needs { Refusals } fails { Refused } {
+    let errors = no_errors()
+    match move T.read(raw, mut errors) {
+        .Some(value) => move value
+        .None => {
+            Refusals.note(Reason { status: 422, code: .None, errors: errors.found.clone() })
+            fail Refused { status: 422 }
+        }
+    }
+}
+
+priv struct Part { name: str, filename: Option<str>, content_type: str, bytes: Vec<u8> }
+
+/// The `boundary` of a `Content-Type`, or empty.
+priv fn boundary_of(kind: str) -> str {
+    for piece in kind.split(";") {
+        let p = piece.trim()
+        if std.text.ascii_lower_str(p).starts_with("boundary=") { return unquoted(p[9..p.len()].clone()) }
+    }
+    ""
+}
+
+priv fn unquoted(text: str) -> str {
+    if text.len() >= 2 && text.starts_with("\"") && text.ends_with("\"") { text[1..text.len() - 1].clone() } else { text.clone() }
+}
+
+/// Splits a form body (RFC 7578), or answers `.None` when it isn't one.
+priv fn parts_of(body: [u8], boundary: str) -> Option<Vec<Part>> {
+    if boundary == "" || boundary.len() > 70 { return .None }
+    let opening = std.bytes.of_str("--$boundary")
+    let between = std.bytes.of_str("\r\n--$boundary")
+    let blank_line = std.bytes.of_str("\r\n\r\n")
+    let .Some(start) = position(body, opening, 0) else { return .None }
+    let at = start + opening.len()
+    let parts: Vec<Part> = []
+    loop () {
+        if at + 2 > body.len() { return .None }
+        if body[at] == '-' && body[at + 1] == '-' { return .Some(parts) }
+        if body[at] != '\r' || body[at + 1] != '\n' || parts.len() >= MAX_PARTS { return .None }
+        let .Some(head_end) = position(body, blank_line, at) else { return .None }
+        // Two line breaks right after the boundary: a part without headers, so without a name.
+        if head_end < at + 2 { return .None }
+        let content = head_end + blank_line.len()
+        let .Some(end) = position(body, between, content) else { return .None }
+        let head = std.bytes.to_str(body[at + 2..head_end]) catch { std.Malformed { .. } => return .None }
+        let .Some(part) = part_with(head, body[content..end].to_vec()) else { return .None }
+        parts.push(part)
+        at = end + between.len()
+        continue()
+    }
+}
+
+priv fn part_with(head: str, move bytes: Vec<u8>) -> Option<Part> {
+    let name: Option<str> = .None
+    let filename: Option<str> = .None
+    let content_type: str = "application/octet-stream"
+    for line in head.split("\r\n") {
+        let colon = line.find(":") catch { NotFound {} => return .None }
+        let value = line[colon + 1..line.len()].trim()
+        match std.text.ascii_lower_str(line[0..colon].trim()) {
+            "content-disposition" => {
+                if !std.text.ascii_lower_str(value).starts_with("form-data") { return .None }
+                name = parameter(value, "name")
+                filename = parameter(value, "filename")
+            }
+            "content-type" => { content_type = std.text.ascii_lower_str(value) }
+            _ => {}
+        }
+    }
+    let .Some(found) = name else { return .None }
+    .Some(Part { name: found, filename, content_type, bytes })
+}
+
+/// `name="value"` out of a header, minding quotes: a filename may hold a semicolon.
+priv fn parameter(header: str, name: str) -> Option<str> {
+    let quoted = false
+    let from_at: u64 = 0
+    for i in 0..header.len() + 1 {
+        let ends = i == header.len() || (header.byte(i) == ';' && !quoted)
+        if i < header.len() && header.byte(i) == '"' && (i == 0 || header.byte(i - 1) != '\\') { quoted = !quoted }
+        if ends {
+            let piece = header[from_at..i].trim()
+            let wanted = "$name="
+            if std.text.ascii_lower_str(piece).starts_with(wanted) { return .Some(unquoted(piece[wanted.len()..piece.len()].clone()).replace("\\\"", "\"")) }
+            from_at = i + 1
+        }
+    }
+    .None
+}
+
+priv fn position(body: [u8], wanted: Vec<u8>, from_at: u64) -> Option<u64> {
+    if body.len() < wanted.len() { return .None }
+    for i in from_at..body.len() - wanted.len() + 1 {
+        if body[i] == wanted[0] && body[i..i + wanted.len()] == wanted.view_of() { return .Some(i) }
+    }
+    .None
+}
