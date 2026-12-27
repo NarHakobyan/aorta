@@ -33,6 +33,28 @@ grants: [
 ]
 ```
 
+The other packages are optional. Add the ones you need to `deps`:
+
+```blood
+    Dep {
+        name: "aorta.config"
+        source: .Git { url: "https://github.com/NarHakobyan/aorta.git", branch: "main", path: "packages/config" }
+        caps: [.Env, .Fs]
+    }
+    Dep {
+        name: "aorta.s3"
+        source: .Git { url: "https://github.com/NarHakobyan/aorta.git", branch: "main", path: "packages/s3" }
+        caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    }
+    Dep {
+        name: "aorta.nats"
+        source: .Git { url: "https://github.com/NarHakobyan/aorta.git", branch: "main", path: "packages/nats" }
+        caps: [.Clock, .Net, .Random]
+    }
+```
+
+`aorta.config` also needs `Grant { via: ["aorta.config", "config"], caps: [.Env, .Fs] }`. Blood takes one grant per package, so `aorta.s3` uses the ones for `http` above.
+
 ## Controllers and guards
 
 Every route says who may call it, or the program doesn't compile:
@@ -77,6 +99,21 @@ pub layer App.Live(pool: sql.pg.Pool): aorta.App needs { .. } {
 ```
 
 `run` provides everything one request needs. It runs on [worker threads](docs/adr/0002-handlers-run-on-worker-threads.md), so what outlives a request, such as a connection pool, is a parameter of the layer. An `aorta.Authenticator` layer turns a request into an `aorta.User` or nobody.
+
+```blood
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.Log.Null, aorta.RateLimiter.Off, .. } {
+        try {
+            aorta.serve(aorta.Options { port: 3000 })?
+            0
+        } catch {
+            aorta.GuardError { route } => { std.sys.Stdio.eprintln("$route has no access rule."); 1 }
+            std.sys.IoError { .. } | http.WorkerLimitExceeded { .. } => 1
+            e => { std.sys.Stdio.eprintln("Two routes are the same: $e"); 1 }
+        }
+    }
+}
+```
 
 `aorta.serve(options)` starts the server and refuses to if any route has no rule. On `SIGINT` or `SIGTERM` it finishes open requests first. `aorta.Options` has the port, the number of workers, CORS, compression, the largest body, languages and whether a proxy is in front.
 
