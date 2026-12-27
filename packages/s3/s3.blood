@@ -20,14 +20,14 @@ pub enum Access { Private, PublicRead }
 pub enum Failed {
     /// The store answered `status`. `said` is the start of its explanation.
     Refused { status: u16, said: str },
-    /// The store couldn't be reached.
-    Unreachable,
+    /// The store couldn't be reached, and why.
+    Unreachable { why: str },
 }
 
 /// Stores `bytes` as `key`, replacing what was there.
 pub fn Bucket.put(b: Bucket, key: str, content_type: str, bytes: Vec<u8>, access: Access) needs { http.Client, std.sys.Clock } fails { Failed } {
-    let req = put_request(b, key, content_type, bytes, access, basic_time(std.sys.Clock.wall())) catch { _ => fail Failed.Unreachable }
-    let res = http.Client.execute(req) catch { _ => fail Failed.Unreachable }
+    let req = put_request(b, key, content_type, bytes, access, basic_time(std.sys.Clock.wall())) catch { e => fail Failed.Unreachable { why: "$e" } }
+    let res = http.Client.execute(req) catch { e => fail Failed.Unreachable { why: "$e" } }
     if res.status < 200 || res.status > 299 {
         let said = std.bytes.to_str(res.body) ?? ""
         fail Failed.Refused { status: res.status, said: said[0..said.floor_char_boundary(std.num.min(said.len(), 300))].clone() }
