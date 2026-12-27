@@ -40,6 +40,28 @@ _Avoid_: Principal, session, account
 The part an application supplies to decide which user, if any, a request comes from.
 _Avoid_: Auth provider, strategy, guard
 
+### Requests
+
+**Input**:
+What a client sends, checked as a whole before a controller sees it.
+_Avoid_: Payload, form object, request model
+
+**Output**:
+What a controller answers with, described so that clients can rely on it.
+_Avoid_: Response model, serializer, presenter
+
+**Field Error**:
+One thing wrong with one field of an input. A request gets all of its field errors at once.
+_Avoid_: Validation message, constraint
+
+**Refusal**:
+A controller's decision not to do what was asked, with a status and a code that programs can recognise.
+_Avoid_: Exception, error response
+
+**Request Scope**:
+What exists for one request only: its current user, its language, and its refusal if there is one.
+_Avoid_: Context, session, request container
+
 ### Dependency injection
 
 **Service**:

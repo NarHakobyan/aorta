@@ -40,15 +40,17 @@ priv fn unmatched(req: http.Request) -> Option<http.Response> {
 }
 
 priv fn compressed(req: http.Request, move res: http.Response) -> http.Response {
-    if !is_text(res.content_type) || res.header("Content-Encoding") is .Some(_) || !accepts_gzip(req) { return res }
-    let packed: Vec<u8> = match res.body {
-        .Text(text) => if text.len() < COMPRESS_FROM_BYTES { return res } else { std.compress.gzip.compress(std.bytes.of_str(text)) }
-        .Bytes(bytes) => if bytes.len() < COMPRESS_FROM_BYTES { return res } else { std.compress.gzip.compress(bytes) }
+    if !is_text(res.content_type) || res.header("Content-Encoding") is .Some(_) { return res }
+    let plain: Vec<u8> = match res.body {
+        .Text(text) => std.bytes.of_str(text)
+        .Bytes(bytes) => bytes.clone()
         .Empty | .SizedEmpty(_) => return res
     }
-    let out = res
-    out.body = .Bytes(packed)
-    (move out).with_added_header("Content-Encoding", "gzip").with_added_header("Vary", "Accept-Encoding")
+    if plain.len() < COMPRESS_FROM_BYTES { return res }
+    let out = (move res).with_added_header("Vary", "Accept-Encoding")
+    if !accepts_gzip(req) { return out }
+    out.body = .Bytes(std.compress.gzip.compress(plain))
+    (move out).with_added_header("Content-Encoding", "gzip")
 }
 
 priv fn is_text(content_type: str) -> bool {

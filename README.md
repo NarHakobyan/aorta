@@ -2,48 +2,16 @@
 
 A web framework for [Blood](https://github.com/anomalyco/blood), for people who like how NestJS organises an application. It builds on Blood's own `http` package and on the language's compile-time dependency injection, so there is no runtime container.
 
-> **Experimental.** Blood is pre-alpha and changes without backward compatibility. Its TLS is unaudited, and a runtime trap in any handler stops the whole server. Don't use this in production.
+> **Experimental.** Blood is pre-alpha and changes without backward compatibility. Its TLS and cryptography are unaudited, and a runtime trap in any handler stops the whole server. Don't use this in production.
 
-## Status
+[blood-server](https://github.com/NarHakobyan/blood-server) is a complete application to start from: users, sign-in, posts, uploads and a PostgreSQL database.
 
-Modules, guards and the current user work today. See [blood-server](https://github.com/NarHakobyan/blood-server) for a complete application.
-
-## Guards
-
-Every route says who may call it, or the program doesn't compile:
-
-```blood
-@derive(http.Api, aorta.Guarded)
-pub service Notes {
-    @http.get(path: "/")
-    @aorta.signed_in
-    fn list() -> Vec<Note>
-
-    @http.delete(path: "/{id}")
-    @aorta.roles(any: "admin, editor")
-    fn remove(id: u64) fails { std.NotFound }
-}
-```
-
-| Access rule | Who gets through |
+| Package | What it does |
 |---|---|
-| `@aorta.public` | Anyone |
-| `@aorta.signed_in` | Any signed-in user |
-| `@aorta.roles(any: "admin, editor")` | Users with at least one of the roles |
-
-A request without a user gets 401, and a user without the role gets 403. `HEAD` follows the `GET` route's rule.
-
-A root controller mounts the others. Each mount brings the controller's rules along:
-
-```blood
-@http.mount(path: "/notes")
-@aorta.mounted(rules: Notes.access_rules)
-fn notes(mut r: http.At<Notes.Http.Routes>) -> http.Response
-```
-
-The application supplies two layers. An `aorta.Authenticator` turns a request into an `aorta.User` or nobody. An `aorta.App` lists the routes and their rules, and runs one request for one user; copy it from [root.blood](https://github.com/NarHakobyan/blood-server/blob/main/app/root.blood). Handlers read the user through `needs { aorta.CurrentUser }`.
-
-`aorta.serve(port)` always puts the guard in front. It refuses to start if the rules don't match the root controller's routes, and a route the guard doesn't know answers 500 without running. In tests, `aorta.call(req)` sends a request through the same guard without a socket.
+| `aorta` | Modules, guards, validation, errors, documentation and the server |
+| `aorta.config` | Typed settings from TOML, `.env` and the environment |
+| `aorta.s3` | Stores files in Amazon S3 or anything that speaks its API |
+| `aorta.nats` | Calls other services through NATS |
 
 ## Install
 
@@ -65,14 +33,90 @@ grants: [
 ]
 ```
 
-## Planned for v0.1
+## Controllers and guards
 
-- **Errors:** every error response is `application/problem+json`. Today 404 and 405 for unknown routes are still plain text.
-- **Validation:** refined types in request bodies.
-- **Shutdown:** open requests finish before the server stops.
-- **`aorta.config`:** typed settings from TOML, `.env` and environment variables, in rising priority. Bad settings stop startup.
+Every route says who may call it, or the program doesn't compile:
 
-Later: full OpenAPI, a project generator, per-route interceptors and databases.
+```blood
+@derive(http.Api, aorta.Guarded)
+pub service Notes {
+    @http.get(path: "/")
+    @aorta.signed_in
+    fn list() -> Vec<Note>
+
+    @http.delete(path: "/{id}")
+    @aorta.roles(any: "admin, editor")
+    fn remove(id: aorta.Id) fails { aorta.Refused }
+}
+```
+
+| Access rule | Who gets through |
+|---|---|
+| `@aorta.public` | Anyone |
+| `@aorta.signed_in` | Any signed-in user |
+| `@aorta.roles(any: "admin, editor")` | Users with at least one of the roles |
+
+A request without a user gets 401, and a user without the role gets 403. A root controller mounts the others, and each mount brings the controller's rules along:
+
+```blood
+@http.mount(path: "/notes")
+@aorta.mounted(rules: Notes.access_rules)
+fn notes(mut r: http.At<Notes.Http.Routes>) -> http.Response
+```
+
+## The application
+
+```blood
+pub layer App.Live(pool: sql.pg.Pool): aorta.App needs { .. } {
+    fn guards() -> aorta.Guards fails { aorta.GuardError } { aorta.Guards.new(Root.Http.contract(), Root.access_rules())? }
+
+    fn run(mut call: aorta.Call) {
+        provide { aorta.RequestScope(call.scope()), sql.pg.Pooled(pool), AppModule } { call.run() }
+    }
+}
+```
+
+`run` provides everything one request needs. It runs on [worker threads](docs/adr/0002-handlers-run-on-worker-threads.md), so what outlives a request, such as a connection pool, is a parameter of the layer. An `aorta.Authenticator` layer turns a request into an `aorta.User` or nobody.
+
+`aorta.serve(options)` starts the server and refuses to if any route has no rule. On `SIGINT` or `SIGTERM` it finishes open requests first. `aorta.Options` has the port, the number of workers, CORS, compression, the largest body, languages and whether a proxy is in front.
+
+## Input and output
+
+```blood
+type Title = str where self.len() <= 100
+
+@derive(aorta.Input)
+@aorta.Input(rename_all: "camelCase")
+pub struct Draft {
+    @aorta.Input(must: "have at most 100 characters")
+    pub title: Title,
+    @aorta.Input(lower: true)
+    pub contact_email: aorta.Email,
+    pub tags: Vec<str> = [],
+}
+```
+
+Use an `Input` as a JSON body, as query parameters, or with `aorta.read_form` for a form with files. Wrong, missing and unknown fields are all reported in one 422:
+
+```json
+{"title":"Unprocessable Content","status":422,"errors":[{"field":"contactEmail","code":"email","message":"must be an email address"}]}
+```
+
+`@derive(aorta.Output)` is for responses. Both describe themselves, so `aorta.Docs` can turn an application into an OpenAPI document, and `aorta.docs_page` shows it with Swagger UI.
+
+## In a handler
+
+| Need | Gives |
+|---|---|
+| `aorta.CurrentUser` | `CurrentUser.user()`, the signed-in user |
+| `aorta.CurrentLanguage` | `CurrentLanguage.language()`, from `X-Language-Code`, `?lang`, `X-Lang` or `Accept-Language` |
+| `aorta.Refusals` | `fail aorta.refuse(404, "error.noteNotFound")` and `aorta.refuse_field(..)` |
+
+Every error is `application/problem+json`. The exceptions are requests too broken to reach the application, such as a malformed first line, which Blood's `http` answers itself.
+
+## Testing
+
+`aorta.call(req)` sends a request through the real guard and validation without a socket. `aorta.call_with(options, req)` adds the server's options, rate limits and access log.
 
 ## Develop
 

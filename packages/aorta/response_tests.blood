@@ -107,6 +107,8 @@ test "another origin gets no access" {
 test "a long text response is compressed for a client that accepts it" {
     let plain = ask(Options {}, http.TestReq.get("/catalog"))?
     assert plain.header("Content-Encoding") is .None
+    // A cache in between must know that another client could get other bytes.
+    assert plain.header("Vary") is .Some("Accept-Encoding")
     let packed = ask(Options {}, http.TestReq.get("/catalog").header("Accept-Encoding", "br, gzip"))?
     assert packed.header("Content-Encoding") is .Some("gzip")
     assert packed.header("Vary") is .Some("Accept-Encoding")
