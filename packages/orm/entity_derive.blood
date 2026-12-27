@@ -9,6 +9,21 @@ priv struct PlannedColumn {
     whole: std.meta.Ty,
     /// The same without `Option`.
     inner: std.meta.Ty,
+    /// What an insert says about it.
+    given: Given,
+}
+
+/// Who decides what a column has in a new row.
+@derive(Copy, Eq)
+priv enum Given {
+    /// The row itself has to say it.
+    Always,
+    /// The row says it, or it's `NULL`.
+    OrNull,
+    /// The row says it, or the column's default applies.
+    OrDefault,
+    /// Never the row.
+    Never,
 }
 
 /// A field that is a relation.
@@ -23,7 +38,17 @@ priv struct PlannedRelation {
     order: str,
 }
 
-priv struct Plan { table: str, key: str, columns: Vec<PlannedColumn>, relations: Vec<PlannedRelation> }
+priv struct Plan {
+    table: str,
+    key: str,
+    key_type: std.meta.Ty,
+    /// Whether the key is an `aorta.Id`, which an insert makes.
+    makes_key: bool,
+    /// The column that every update writes, or empty.
+    updated: str,
+    columns: Vec<PlannedColumn>,
+    relations: Vec<PlannedRelation>,
+}
 
 priv fn refused(field: str, reason: str) -> std.meta.Refused { std.meta.Refused { field: field.clone(), reason: reason.clone() } }
 
@@ -85,6 +110,23 @@ priv fn planned_relation(s: std.meta.Schema, f: std.meta.Field, other: std.meta.
     PlannedRelation { field: f.name.clone(), other, many, mine: column_name(key_among(own, own_name, f.name)?)?, theirs: column_name(field)?, order: sorted_by }
 }
 
+priv fn is_a(s: std.meta.Schema, ty: std.meta.Ty, path: str) -> bool { if s.types[ty.id] is .Named { def, .. } { std.meta.def_info(s, def).path == path } else { false } }
+
+priv fn given_by(s: std.meta.Schema, f: std.meta.Field, key: str) -> Given fails { std.meta.Refused } {
+    let created = std.meta.attr_bool(f.attrs, "created")?
+    let updated = std.meta.attr_bool(f.attrs, "updated")?
+    let has_default = std.meta.attr_str(f.attrs, "default", "")? != ""
+    if created || updated {
+        if created && updated { fail refused(f.name, "use `updated` alone: the time of the last change starts as the time the row was made") }
+        if has_default { fail refused(f.name, "`created` and `updated` columns already have a default") }
+        if !is_a(s, f.ty, "std.time.Timestamp") { fail refused(f.name, "`created` and `updated` are for a `std.time.Timestamp`") }
+        return .Never
+    }
+    if has_default { return .OrDefault }
+    if f.name == key && is_a(s, f.ty, "aorta.Id") { return .Never }
+    if std.meta.instance_item(s, f.ty, "std.Option") is .Some(_) { .OrNull } else { .Always }
+}
+
 priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
     let info = std.meta.def_info(s, s.target)
     let fields = s.fields()
@@ -97,6 +139,9 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
     let table = std.meta.attr_str(on_struct, "table", "")?
     if table == "" { fail refused("", "say which table: @aorta.orm.Entity(table: \"...\")") }
     if !is_name(table) { fail refused("", "`$table` can't be a table's name") }
+    let key = key_among(fields, info.name, "")?
+    if std.meta.instance_item(s, key.ty, "std.Option") is .Some(_) { fail refused(key.name, "a primary key can't be NULL") }
+    let updated: str = ""
     let columns: Vec<PlannedColumn> = []
     let relations: Vec<PlannedRelation> = []
     for f in fields {
@@ -111,11 +156,14 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
         }
         let name = column_name(f)?
         if columns.any({ c => c.name == name }) { fail refused(f.name, "another field already has the column `$name`") }
-        columns.push(PlannedColumn { field: f.name.clone(), name, whole: f.ty, inner: std.meta.instance_item(s, f.ty, "std.Option") ?? f.ty })
+        if std.meta.attr_bool(f.attrs, "updated")? {
+            if updated != "" { fail refused(f.name, "only one column can say when a row last changed") }
+            updated = name.clone()
+        }
+        columns.push(PlannedColumn { field: f.name.clone(), name, whole: f.ty, inner: std.meta.instance_item(s, f.ty, "std.Option") ?? f.ty, given: given_by(s, f, key.name)? })
     }
-    let key = key_among(fields, info.name, "")?
-    if std.meta.instance_item(s, key.ty, "std.Option") is .Some(_) { fail refused(key.name, "a primary key can't be NULL") }
-    Plan { table, key: column_name(key)?, columns, relations }
+    let makes_key = given_by(s, key, key.name)? == .Never
+    Plan { table, key: column_name(key)?, key_type: key.ty, makes_key, updated, columns, relations }
 }
 
 /// Deriver behind [[Entity]].
@@ -135,7 +183,7 @@ pub fn derive_entity(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     let target = s.target
     let inits = columns.reads.clone()
     inits.append_move(move relations.empty)
-    std.meta.items(b, [
+    let items: Vec<std.meta.Item> = [
         .Struct { name: "${short}.Columns", fields: columns.handles },
         .Struct { name: "${short}.Relations", fields: relations.handles },
         plain_fn(short, "c", columns_ty, quote { $columns_def { ..$(columns.handle_inits) } }),
@@ -145,6 +193,7 @@ pub fn derive_entity(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
             body("table_name", quote { $(plan.table) }),
             body("key_name", quote { $(plan.key) }),
             body("column_names", quote { [..$(columns.names)] }),
+            body("updated_name", quote { $(plan.updated) }),
             body("value_of", columns.value_of),
             body("wanted", relations.wanted),
             body("attach", relations.attach),
@@ -153,7 +202,77 @@ pub fn derive_entity(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
             body("columns", quote { [..$(columns.names)] }),
             body("from_indexed", quote { $target { ..$inits } }),
         ] },
-    ])
+    ]
+    items.append_move(move write_items(s, mut b, me, short, plan, items.len())?)
+    std.meta.items(b, items)
+}
+
+/// `Post.New` and the functions that write. `at` is the place of the first of them among all items.
+priv fn write_items(s: std.meta.Schema, mut b: std.meta.Builder, me: std.meta.Ty, short: str, plan: Plan, at: u64) -> Vec<std.meta.Item> fails { std.meta.Refused } {
+    let option = std.meta.declared_use(s, "std.Option")?
+    let vec = std.meta.declared_use(s, "std.Vec")?
+    let given = std.meta.declared_use(s, "aorta.orm.internal.given")?
+    let given_or_default = std.meta.declared_use(s, "aorta.orm.internal.given_or_default")?
+    let no_option = std.meta.declared_use(s, "aorta.orm.internal.no_option")?
+    let first = std.meta.param(mut b, 0)
+    let fields: Vec<std.meta.StructField> = []
+    let names: Vec<std.meta.Expr> = []
+    let values: Vec<std.meta.Expr> = []
+    for c in plan.columns {
+        if c.given == .Never { continue }
+        names.push(std.meta.str_lit(mut b, c.name))
+        let has: std.meta.Expr = quote { $first.$(c.field) }
+        if c.given == .OrDefault {
+            // `.None` stands for the default, also where the column allows NULL.
+            fields.push(std.meta.StructField { name: c.field.clone(), ty: std.meta.push_ty(mut b, .Named { def: option, args: [c.inner] }), default: .Some(quote { $no_option::<$(c.inner)>() }) })
+            values.push(quote { $given_or_default::<$(c.inner)>($has) })
+        } else {
+            let default: Option<std.meta.Expr> = if c.given == .OrNull { .Some(quote { $no_option::<$(c.inner)>() }) } else { .None }
+            fields.push(std.meta.StructField { name: c.field.clone(), ty: c.whole, default })
+            values.push(quote { $given::<$(c.whole)>($has) })
+        }
+    }
+    let draft = std.meta.push_ty(mut b, .Emitted { item: at })
+    let drafts = std.meta.push_ty(mut b, .Named { def: vec, args: [draft] })
+    let rows = std.meta.push_ty(mut b, .Named { def: vec, args: [me] })
+    let maybe_row = std.meta.push_ty(mut b, .Named { def: option, args: [me] })
+    let number = std.meta.push_ty(mut b, .Scalar { kind: .I64 })
+    let truth = std.meta.push_ty(mut b, .Bool)
+    let condition = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "aorta.orm.Condition")?, args: [me] })
+    let change_ty = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "aorta.orm.Change")?, args: [me] })
+    let db: Vec<std.meta.Ty> = [std.meta.named_ty(mut b, std.meta.declared_use(s, "sql.Db")?)]
+    let for_insert = db.clone()
+    if plan.makes_key { for path in ["std.sys.Random", "std.sys.Clock"] { for_insert.push(std.meta.named_ty(mut b, std.meta.declared_use(s, path)?)) } }
+    let insert = std.meta.declared_use(s, if plan.makes_key { "aorta.orm.internal.insert" } else { "aorta.orm.internal.insert_as_is" })?
+    let insert_all = std.meta.declared_use(s, if plan.makes_key { "aorta.orm.internal.insert_all" } else { "aorta.orm.internal.insert_all_as_is" })?
+    let find = std.meta.declared_use(s, "aorta.orm.internal.find")?
+    let change = std.meta.declared_use(s, "aorta.orm.internal.change")?
+    let change_where = std.meta.declared_use(s, "aorta.orm.internal.change_where")?
+    let delete = std.meta.declared_use(s, "aorta.orm.internal.delete")?
+    let delete_where = std.meta.declared_use(s, "aorta.orm.internal.delete_where")?
+    let key = plan.key_type
+    let inserted: std.meta.Expr = quote { $insert::<$me, $draft>($first) }
+    let all_inserted: std.meta.Expr = quote { $insert_all::<$me, $draft>($first) }
+    let found: std.meta.Expr = quote { $find::<$me, $key>($first) }
+    let deleted: std.meta.Expr = quote { $delete::<$me, $key>($first) }
+    let deleted_where: std.meta.Expr = quote { $delete_where::<$me>($first) }
+    [
+        .Struct { name: "${short}.New", fields },
+        .Impl { trait_def: std.meta.declared_use(s, "aorta.orm.Draft")?, self_type: draft, fns: [body("columns", quote { [..$names] }), body("values", quote { [..$values] })] },
+        db_fn(short, "insert", "row", draft, me, for_insert, quote { $inserted? }),
+        db_fn(short, "insert_all", "rows", drafts, rows, for_insert, quote { $all_inserted? }),
+        db_fn(short, "find", "key", key, maybe_row, db, quote { $found? }),
+        db_fn(short, "change", "key", key, change_ty, [], quote { $change::<$me, $key>($first) }),
+        db_fn(short, "change_where", "condition", condition, change_ty, [], quote { $change_where::<$me>($first) }),
+        db_fn(short, "delete", "key", key, truth, db, quote { $deleted? }),
+        db_fn(short, "delete_where", "condition", condition, number, db, quote { $deleted_where? }),
+    ]
+}
+
+/// A function of one parameter.
+priv fn db_fn(owner: str, name: str, param: str, takes: std.meta.Ty, returns: std.meta.Ty, needs: Vec<std.meta.Ty>, expr: std.meta.Expr) -> std.meta.Item {
+    let params: Vec<std.meta.ParamSig> = [std.meta.ParamSig { name: param.clone(), ty: takes, convention: .Read, attrs: [], refined: .None }]
+    .Fn { name: "${owner}.$name", params, return_type: returns, needs: needs.clone(), overflow: .Default, body: expr }
 }
 
 priv fn body(name: str, expr: std.meta.Expr) -> std.meta.ImplFn { std.meta.ImplFn { name: name.clone(), overflow: .Default, body: expr } }

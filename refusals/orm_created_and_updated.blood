@@ -1,0 +1,10 @@
+// expect: use `updated` alone
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "things")
+struct Thing {
+    id: aorta.Id,
+    @aorta.orm.Entity(created: true, updated: true)
+    made: std.time.Timestamp,
+}

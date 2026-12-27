@@ -143,11 +143,9 @@ priv fn found_by<E: Entity + sql.Row>(q: Query<E>, window: sql.Query) -> Vec<E> 
     rows
 }
 
-priv fn select_from<E: Entity>() -> sql.Query {
-    let table = E.table_name()
-    let columns = sql.join_queries([column_of(table, c) for c in E.column_names()], ", ")
-    sql"SELECT $columns FROM ${sql.ident(table)}"
-}
+priv fn select_from<E: Entity>() -> sql.Query { sql"SELECT ${columns_of<E>()} FROM ${sql.ident(Entity.table_name<E>())}" }
+
+priv fn columns_of<E: Entity>() -> sql.Query { sql.join_queries([column_of(Entity.table_name<E>(), c) for c in Entity.column_names<E>()], ", ") }
 
 /// Rows whose type isn't known yet.
 priv fn fetched(q: sql.Query) -> sql.Rows needs { sql.Db } fails { sql.Error } {

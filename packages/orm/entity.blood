@@ -41,18 +41,32 @@ pub struct Entity.Attrs {
 ///
 /// - `Post.query()` starts a [[Query]].
 /// - `Post.c()` lists its columns and `Post.r()` its relations, for conditions and for `with`.
+/// - `Post.find(id)` answers one row.
+/// - `Post.insert(Post.New { .. })` and `Post.insert_all(rows)` add rows and answer them whole. A
+///   `Post.New` has no field for a key of type `aorta.Id`, which is made here, or for columns marked
+///   `created` or `updated`. Leaving out a column with a `default` writes that.
+/// - `Post.change(id)` and `Post.change_where(condition)` start a [[Change]].
+/// - `Post.delete(id)` answers whether there was such a row, and `Post.delete_where(condition)` how many.
 ///
 /// It also implements `sql.Row`, so `sql"..."` can answer entities.
 @deriver(
     derive_entity,
     attrs: Entity.Attrs,
-    outputs: ["default", "impl sql.Row for {T}", "struct {T}.Columns", "struct {T}.Relations", "fn {T}.c", "fn {T}.r", "fn {T}.query"],
+    outputs: [
+        "default", "impl sql.Row for {T}", "struct {T}.Columns", "struct {T}.Relations", "fn {T}.c", "fn {T}.r", "fn {T}.query",
+        "struct {T}.New", "impl aorta.orm.Draft for {T}.New", "fn {T}.find", "fn {T}.insert", "fn {T}.insert_all",
+        "fn {T}.change", "fn {T}.change_where", "fn {T}.delete", "fn {T}.delete_where",
+    ],
     uses: [
         Col, Col.new, Rel, Rel.new, Many, One, Query, Query.new, sql.Row, std.Vec, std.Option,
         aorta.orm.internal.cell, aorta.orm.internal.stored, aorta.orm.internal.no_value,
         aorta.orm.internal.count, aorta.orm.internal.wanted, aorta.orm.internal.nothing_wanted,
         aorta.orm.internal.many_of, aorta.orm.internal.one_of, aorta.orm.internal.take_many, aorta.orm.internal.take_one,
         aorta.orm.internal.no_many, aorta.orm.internal.no_one,
+        Draft, Change, Condition, sql.Val, sql.Db, std.sys.Random, std.sys.Clock,
+        aorta.orm.internal.given, aorta.orm.internal.given_or_default, aorta.orm.internal.no_option,
+        aorta.orm.internal.insert, aorta.orm.internal.insert_all, aorta.orm.internal.insert_as_is, aorta.orm.internal.insert_all_as_is,
+        aorta.orm.internal.find, aorta.orm.internal.change, aorta.orm.internal.change_where, aorta.orm.internal.delete, aorta.orm.internal.delete_where,
     ],
 )
 pub trait Entity {
@@ -60,6 +74,8 @@ pub trait Entity {
     /// The primary key's column.
     fn key_name() -> str
     fn column_names() -> Vec<str>
+    /// The column that says when a row last changed, or empty.
+    fn updated_name() -> str
     /// What `row` has in `column`.
     fn value_of(row: Self, column: str) -> sql.Val
     /// Finds the rows that `relation` connects to `rows`. Empty when there can't be any.

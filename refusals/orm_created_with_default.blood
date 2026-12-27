@@ -1,0 +1,10 @@
+// expect: already have a default
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "things")
+struct Thing {
+    id: aorta.Id,
+    @aorta.orm.Entity(created: true, default: "now()")
+    made: std.time.Timestamp,
+}

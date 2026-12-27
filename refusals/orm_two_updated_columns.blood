@@ -1,0 +1,12 @@
+// expect: only one column can say when a row last changed
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "things")
+struct Thing {
+    id: aorta.Id,
+    @aorta.orm.Entity(updated: true)
+    a: std.time.Timestamp,
+    @aorta.orm.Entity(updated: true)
+    b: std.time.Timestamp,
+}

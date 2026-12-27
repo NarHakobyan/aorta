@@ -1,0 +1,11 @@
+// expect: missing_struct_field: name
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "things")
+struct Thing {
+    id: aorta.Id,
+    name: str,
+}
+
+fn wrong() -> Thing.New { Thing.New {} }

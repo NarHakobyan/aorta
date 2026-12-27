@@ -1,0 +1,11 @@
+// expect: argument_arity_mismatch: expected 1 argument, got 0
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "things")
+struct Thing {
+    id: aorta.Id,
+    name: str,
+}
+
+fn wrong() -> i64 needs { sql.Db } fails { sql.Error } { Thing.delete_where()? }

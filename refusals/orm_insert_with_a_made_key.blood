@@ -1,0 +1,11 @@
+// expect: extra_struct_field: id
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "things")
+struct Thing {
+    id: aorta.Id,
+    name: str,
+}
+
+fn wrong(id: aorta.Id) -> Thing.New { Thing.New { id, name: "x" } }
