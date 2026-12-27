@@ -1,0 +1,37 @@
+/// Codes and passwords nobody can guess, from the system's own randomness.
+namespace aorta
+
+priv const LOWER: str = "abcdefghijklmnopqrstuvwxyz"
+priv const UPPER: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+priv const DIGITS: str = "0123456789"
+
+/// Four digits to type in, such as 4821. The first is never zero.
+pub fn verification_code() -> str needs { std.sys.Random } fails { std.os.Errno } { "${pick("123456789", 1)?}${pick(DIGITS, 3)?}" }
+
+/// Twelve characters: a capital, a small letter and a digit, four times over.
+pub fn random_password() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let out: str = ""
+    for _ in 0..4 {
+        out.push(pick(UPPER, 1)?)
+        out.push(pick(LOWER, 1)?)
+        out.push(pick(DIGITS, 1)?)
+    }
+    out
+}
+
+/// `length` small letters and digits.
+pub fn random_text(length: u64) -> str needs { std.sys.Random } fails { std.os.Errno } { pick("$LOWER$DIGITS", length)? }
+
+/// `count` characters of `choices`, each as likely as the others.
+priv fn pick(choices: str, count: u64) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let out: str = ""
+    // Bytes at or above the last whole multiple would favour the first characters, so they're skipped.
+    let limit = 256 - 256 % choices.len()
+    while out.len() < count {
+        for b in std.sys.Random.bytes(count * 2)? {
+            let n = b.to_u64()
+            if n < limit && out.len() < count { out.push(choices[n % choices.len()..n % choices.len() + 1]) }
+        }
+    }
+    out
+}
