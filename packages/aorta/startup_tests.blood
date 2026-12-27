@@ -1,0 +1,47 @@
+namespace aorta
+
+/// An app whose guards come from `contract` and `access_rules`, whatever its real routes are.
+layer App.Mismatched(contract: http.ApiContract, access_rules: AccessRules): App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { let _ = Posts.Http.Routes.register(mut b, 0)? }
+    fn guards() -> Guards fails { GuardError } { Guards.new(contract, access_rules)? }
+    fn handle(mut _req: http.Request, _user: Option<User>) -> http.Response { http.Response.text(200, "reached") }
+}
+
+priv fn start_error(contract: http.ApiContract, access_rules: AccessRules) -> Option<GuardError> {
+    provide { Authenticator.Spelled, App.Mismatched(contract, access_rules) } {
+        try { let _ = call(http.TestReq.get("/posts"))?; .None } catch { e => .Some(e) }
+    }
+}
+
+test "an app with a route missing its rule doesn't start" {
+    let rules = Posts.access_rules()
+    let _ = rules.routes.pop()?
+    assert start_error(Posts.Http.contract(), rules) is .Some(GuardError { route: "GET /author" })
+}
+
+test "an app whose rules are in another order doesn't start" {
+    let rules = Posts.access_rules()
+    let last = rules.routes.pop()?
+    let before = rules.routes.pop()?
+    rules.routes.push(last)
+    rules.routes.push(before)
+    assert start_error(Posts.Http.contract(), rules) is .Some(GuardError { route: "DELETE /posts/{id}" })
+}
+
+test "an app whose rules come from a look-alike controller doesn't start" {
+    assert start_error(Reports.Http.contract(), Drafts.access_rules()) is .Some(GuardError { route: "GET /" })
+}
+
+test "an app with a rule for no route doesn't start" {
+    let rules = Posts.access_rules()
+    rules.routes.push(RouteRule { operation: "extra", rule: .Public })
+    assert start_error(Posts.Http.contract(), rules) is .Some(GuardError { route: "extra" })
+}
+
+test "a route the guard doesn't know never reaches the app" {
+    provide { Authenticator.Spelled, App.Mismatched(Reports.Http.contract(), Reports.access_rules()) } {
+        let res = call(http.TestReq.get("/posts").bearer("ada:admin"))?
+        assert res.status == 500
+        assert !res.body_text()?.contains("reached")
+    }
+}

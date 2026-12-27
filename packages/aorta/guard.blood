@@ -1,28 +1,40 @@
 /// The guard: applies each route's access rule before the route runs.
 namespace aorta
 
-/// The access rules don't cover the application's routes. `route` is the first one that differs.
+/// The access rules and the application's routes don't match. `route` is the first route without
+/// its rule, or the first rule without a route.
 @derive(Eq, Show)
 pub struct GuardError { pub route: str }
 
 /// Every route of an application with its access rule.
 pub struct Guards { priv rules: Map<str, Rule> }
 
-/// Pairs the routes of the root controller's `contract` with its `access_rules`.
-pub fn Guards.new(contract: http.ApiContract, access_rules: Vec<RouteRule>) -> Guards fails { GuardError } {
+/// Pairs the routes of the root controller's `contract` with its `access_rules`. Both list them
+/// in the order they're written, so a pair with different operations, or from different
+/// controllers, means the two don't belong together.
+pub fn Guards.new(contract: http.ApiContract, access_rules: AccessRules) -> Guards fails { GuardError } {
     let rules: Map<str, Rule> = Map.new()
     for i in 0..contract.endpoints.len() {
         let endpoint = contract.endpoints[i]
-        rules.insert(route_key(endpoint.method, endpoint.path), access_rules[i].rule.clone())
+        let route = route_key(endpoint.method, endpoint.path)
+        let .Some(found) = access_rules.routes.get_view(i) else { fail GuardError { route } }
+        if found.operation != endpoint.operation || access_rules.controller != contract.name { fail GuardError { route } }
+        rules.insert(route, found.rule.clone())
+    }
+    if access_rules.routes.get_view(contract.endpoints.len()) is .Some(extra) {
+        fail GuardError { route: extra.operation.clone() }
     }
     Guards { rules }
 }
 
-priv fn route_key(method: http.Method, path: str) -> str { "$method $path" }
+priv fn route_key(method: http.Method, path: str) -> str { "${http.method_name(method)} $path" }
 
+/// The rule of the route `req` matched, or `.None` when these guards don't know that route.
+/// `http` answers `HEAD` from the `GET` route, so `HEAD` follows that route's rule.
 priv fn Guards.rule_for(g: Guards, req: http.Request) -> Option<Rule> {
     let .Some(path) = req.route_pattern() else { return .None }
-    g.rules.lookup(route_key(req.method(), path))
+    if g.rules.lookup(route_key(req.method(), path)) is .Some(rule) { return .Some(rule) }
+    if req.method() is .Head { g.rules.lookup(route_key(.Get, path)) } else { .None }
 }
 
 priv enum Verdict { Allow, SignInFirst, Forbid }

@@ -83,3 +83,11 @@ test "a handler sees the user of its own request" {
         assert call(http.TestReq.get("/author"))?.body_text()? == "nobody"
     }
 }
+
+test "HEAD follows the rule of the GET route it stands for" {
+    provide { Authenticator.Spelled, App.Posts } {
+        assert call(http.TestReq.head("/posts/1"))?.status == 401
+        assert call(http.TestReq.head("/posts/1").bearer("ada:"))?.status == 200
+        assert call(http.TestReq.head("/posts"))?.status == 200
+    }
+}

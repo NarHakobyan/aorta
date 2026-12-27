@@ -29,49 +29,56 @@ pub struct RouteRule {
     pub rule: Rule,
 }
 
+/// The access rules of a controller and of everything mounted on it, in the order they're written.
+@derive(Eq, Show)
+pub struct AccessRules {
+    pub controller: str,
+    pub routes: Vec<RouteRule>,
+}
+
 /// Requires an access rule on every route of a controller, and collects them in
 /// `<Controller>.access_rules()`. Write it beside `http.Api`: `@derive(http.Api, aorta.Guarded)`.
 @deriver(
     derive_guarded,
     outputs: ["fn {T}.access_rules"],
     uses: [
-        public, signed_in, roles, mounted, RouteRule, std.Vec,
+        public, signed_in, roles, mounted, AccessRules,
         aorta.internal.no_rules, aorta.internal.with_public, aorta.internal.with_signed_in, aorta.internal.with_roles,
         aorta.internal.with_mounted,
     ],
 )
 pub trait Guarded {}
 
-/// Starts the list a derived `access_rules` builds.
-pub fn aorta.internal.no_rules() -> Vec<RouteRule> { [] }
+/// Starts the rules a derived `access_rules` builds.
+pub fn aorta.internal.no_rules(controller: str) -> AccessRules { AccessRules { controller: controller.clone(), routes: [] } }
 
 /// Appends a public route.
-pub fn aorta.internal.with_public(move rules: Vec<RouteRule>, operation: str) -> Vec<RouteRule> {
+pub fn aorta.internal.with_public(move rules: AccessRules, operation: str) -> AccessRules {
     with_rule(move rules, operation, .Public)
 }
 
 /// Appends a route for any signed-in user.
-pub fn aorta.internal.with_signed_in(move rules: Vec<RouteRule>, operation: str) -> Vec<RouteRule> {
+pub fn aorta.internal.with_signed_in(move rules: AccessRules, operation: str) -> AccessRules {
     with_rule(move rules, operation, .SignedIn)
 }
 
 /// Appends a route for users with one of `roles`, which are separated by commas.
-pub fn aorta.internal.with_roles(move rules: Vec<RouteRule>, operation: str, roles: str) -> Vec<RouteRule> {
+pub fn aorta.internal.with_roles(move rules: AccessRules, operation: str, roles: str) -> AccessRules {
     with_rule(move rules, operation, .AnyRole { roles: role_names(roles) })
 }
 
 /// Appends the rules of a mounted controller.
-pub fn aorta.internal.with_mounted(move rules: Vec<RouteRule>, move mounted_rules: Vec<RouteRule>) -> Vec<RouteRule> {
+pub fn aorta.internal.with_mounted(move rules: AccessRules, mounted_rules: AccessRules) -> AccessRules {
     let out = rules
-    for r in mounted_rules { out.push(r.clone()) }
+    for r in mounted_rules.routes { out.routes.push(r.clone()) }
     out
 }
 
 priv fn role_names(roles: str) -> Vec<str> { [name.trim() for name in roles.split(",")] }
 
-priv fn with_rule(move rules: Vec<RouteRule>, operation: str, move rule: Rule) -> Vec<RouteRule> {
+priv fn with_rule(move rules: AccessRules, operation: str, move rule: Rule) -> AccessRules {
     let out = rules
-    out.push(RouteRule { operation: operation.clone(), rule })
+    out.routes.push(RouteRule { operation: operation.clone(), rule })
     out
 }
 
@@ -90,7 +97,8 @@ pub fn derive_guarded(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.met
     let with_roles = std.meta.declared_use(s, "aorta.internal.with_roles")?
     let with_mounted = std.meta.declared_use(s, "aorta.internal.with_mounted")?
     let b = std.meta.builder(s)
-    let rules = call_expr(mut b, std.meta.declared_use(s, "aorta.internal.no_rules")?, [])
+    let controller = std.meta.str_lit(mut b, info.name)
+    let rules = call_expr(mut b, std.meta.declared_use(s, "aorta.internal.no_rules")?, [lent(controller)])
     for op in ops {
         let operation = std.meta.str_lit(mut b, op.sig.name)
         let found: u64 = 0
@@ -110,14 +118,13 @@ pub fn derive_guarded(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.met
                     fail std.meta.Refused { field: op.sig.name.clone(), reason: "@aorta.mounted needs the controller's rules: @aorta.mounted(rules: Notes.access_rules)" }
                 }
                 let mounted_rules = call_expr(mut b, source, [])
-                rules = call_expr(mut b, with_mounted, [owned(rules), owned(mounted_rules)])
+                rules = call_expr(mut b, with_mounted, [owned(rules), lent(mounted_rules)])
                 found += 1
             }
         }
         if found == 0 { fail std.meta.Refused { field: op.sig.name.clone(), reason: "route has no access rule: add @aorta.public, @aorta.signed_in or @aorta.roles(any: ..)" } }
     }
-    let rule_ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "aorta.RouteRule")?)
-    let rules_ty = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "std.Vec")?, args: [rule_ty] })
+    let rules_ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "aorta.AccessRules")?)
     std.meta.items(b, [std.meta.Item.Fn { name: "${info.name}.access_rules", params: [], return_type: rules_ty, needs: [], overflow: .Default, body: rules }])
 }
 
