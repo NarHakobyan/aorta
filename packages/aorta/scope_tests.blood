@@ -1,0 +1,76 @@
+namespace aorta
+
+@derive(http.Api, Guarded)
+service Desk {
+    @http.get(path: "/ticket/{id}")
+    @aorta.public
+    fn ticket(id: u64) -> str fails { Refused }
+
+    @http.get(path: "/recovered")
+    @aorta.public
+    fn recovered() -> str
+
+    @http.get(path: "/language")
+    @aorta.public
+    fn language() -> str
+}
+
+layer Desk.Fake: Desk needs { Refusals, CurrentLanguage } {
+    fn ticket(id: u64) -> str fails { Refused } {
+        if id == 0 { fail refuse_field("id", "positive", "must be above zero") }
+        if id > 9 { fail refuse(404, "error.ticketNotFound") }
+        "ticket $id"
+    }
+    fn recovered() -> str { let _ = refuse(404, "error.ticketNotFound"); "fine" }
+    fn language() -> str { CurrentLanguage.language() ?? "none" }
+}
+
+layer App.Desk: App {
+    fn guards() -> Guards fails { GuardError } { Guards.new(Desk.Http.contract(), Desk.access_rules())? }
+    fn run(mut call: Call) {
+        provide { RequestScope(call.scope()), Desk.Fake, Desk.Http.App } { call.run() }
+    }
+}
+
+test "a handler refuses a request with a status and a code" {
+    provide { Authenticator.Spelled, App.Desk } {
+        let res = call(http.TestReq.get("/ticket/10"))?
+        assert res.status == 404
+        assert res.content_type() is .Some("application/problem+json")
+        assert res.body_text()? == r#"{"title":"Not Found","status":404,"code":"error.ticketNotFound"}"#
+    }
+}
+
+test "a handler can blame one field" {
+    provide { Authenticator.Spelled, App.Desk } {
+        let res = call(http.TestReq.get("/ticket/0"))?
+        assert res.status == 422
+        assert res.body_text()? == r#"{"title":"Unprocessable Content","status":422,"errors":[{"field":"id","code":"positive","message":"must be above zero"}]}"#
+    }
+}
+
+test "a refusal that was handled leaves no trace" {
+    provide { Authenticator.Spelled, App.Desk } {
+        let res = call(http.TestReq.get("/recovered"))?
+        assert res.status == 200
+        assert res.body_text()? == "fine"
+    }
+}
+
+priv fn language_for(req: http.TestReq) -> str fails { GuardError, http.RouteConflict, std.Malformed } {
+    provide { Authenticator.Spelled, App.Desk, RateLimiter.Off, std.Log.Null, std.sys.Clock.Fixed } {
+        call_with(Options { languages: ["en_US", "ru_RU"] }, req)?.body_text()?
+    }
+}
+
+test "the request's language comes from the first place that names a supported one" {
+    let path = "/language"
+    assert language_for(http.TestReq.get(path))? == "none"
+    assert language_for(http.TestReq.get(path).header("X-Language-Code", "ru_RU"))? == "ru_RU"
+    assert language_for(http.TestReq.get("/language?lang=ru_RU"))? == "ru_RU"
+    assert language_for(http.TestReq.get(path).header("X-Lang", "ru_RU"))? == "ru_RU"
+    assert language_for(http.TestReq.get(path).header("Accept-Language", "de;q=0.9, ru-RU;q=0.5, en-US;q=0.8"))? == "en_US"
+    assert language_for(http.TestReq.get(path).header("Accept-Language", "ru"))? == "ru_RU"
+    assert language_for(http.TestReq.get("/language?lang=ru_RU").header("X-Language-Code", "en_US"))? == "en_US"
+    assert language_for(http.TestReq.get("/language?lang=xx").header("X-Lang", "ru_RU"))? == "ru_RU"
+}

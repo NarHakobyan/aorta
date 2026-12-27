@@ -6,7 +6,7 @@ pub shareable service App {
     /// The access rule of every route.
     fn guards() -> Guards fails { GuardError }
     /// Provides everything one request needs, the root controller's `Http.App` included, and runs
-    /// `call` inside it: `provide { aorta.CurrentUser.Of(call.user()), AppModule } { call.run() }`.
+    /// `call` inside it: `provide { aorta.RequestScope(call.scope()), AppModule } { call.run() }`.
     ///
     /// Also runs once at startup, to learn the routes. What's provided here is rebuilt for every
     /// request and used by several workers at once, so state that outlives a request, such as a
@@ -18,22 +18,27 @@ pub shareable service App {
 pub struct Call {
     priv builder: Option<http.RouterBuilder>,
     priv request: Option<http.Request>,
-    priv user: Option<User>,
+    priv scope: Scope,
     priv answer: Option<http.Response>,
     priv conflict: Option<http.RouteConflict>,
 }
 
-/// The user this call runs for, to provide as [[CurrentUser.Of]].
-pub fn Call.user(c: Call) -> Option<User> { c.user.clone() }
+/// Who and what this call is about, to provide as [[RequestScope]].
+pub fn Call.scope(c: Call) -> Scope { Scope { user: c.scope.user.clone(), language: c.scope.language.clone() } }
 
 /// Runs the provided `http.App` for this call.
-pub fn Call.run(mut c: Call) needs { http.App } {
+pub fn Call.run(mut c: Call) needs { http.App, Refusals } {
     let request = std.mem.replace(mut c.request, Option<http.Request>.None)
     let builder = std.mem.replace(mut c.builder, Option<http.RouterBuilder>.None)
     match move request {
         .Some(found) => {
             let req = move found
-            c.answer = .Some(http.App.handle(mut req))
+            let res = http.App.handle(mut req)
+            // A handler may have recovered from the refusal it noted, so the status has to agree.
+            if Refusals.last() is .Some(reason) {
+                if reason.status == res.status { res = explained(reason) }
+            }
+            c.answer = .Some(res)
             c.request = .Some(move req)
         }
         .None => {}
@@ -58,7 +63,7 @@ priv struct Route {
 
 /// Runs the application once to learn its routes, and checks that `guards` cover exactly those.
 priv fn learn_routes(guards: Guards) -> Vec<Route> needs { App } fails { GuardError, http.RouteConflict } {
-    let call = Call { builder: .Some(http.RouterBuilder.new()), request: .None, user: .None, answer: .None, conflict: .None }
+    let call = Call { builder: .Some(http.RouterBuilder.new()), request: .None, scope: Scope { user: .None, language: .None }, answer: .None, conflict: .None }
     App.run(mut call)
     if call.conflict is .Some(conflict) { fail conflict.clone() }
     let built = std.mem.replace(mut call.builder, Option<http.RouterBuilder>.None) ?? http.RouterBuilder.new()
@@ -117,15 +122,15 @@ priv fn decide(guards: Guards, options: Options, mut req: http.Request) -> http.
     let .Some(rule) = rule_for(guards, req) else { return http.Response.status_problem(500) }
     let user = Authenticator.authenticate(req) catch { Unavailable {} => return http.Response.status_problem(503) }
     match verdict(rule, user) {
-        .Allow => run_request(mut req, user)
+        .Allow => run_request(mut req, Scope { user, language: language_of(options, req) })
         .SignInFirst => http.Response.status_problem(401).with_header("WWW-Authenticate", options.challenge)
         .Forbid => http.Response.status_problem(403)
     }
 }
 
-priv fn run_request(mut req: http.Request, user: Option<User>) -> http.Response needs { App } {
+priv fn run_request(mut req: http.Request, move scope: Scope) -> http.Response needs { App } {
     let emptied = http.Request.from_wire(req.wire(), std.bytes.Bytes.new())
-    let call = Call { builder: .None, request: .Some(std.mem.replace(mut req, move emptied)), user: user.clone(), answer: .None, conflict: .None }
+    let call = Call { builder: .None, request: .Some(std.mem.replace(mut req, move emptied)), scope, answer: .None, conflict: .None }
     App.run(mut call)
     match move std.mem.replace(mut call.request, Option<http.Request>.None) {
         .Some(given_back) => { req = move given_back }

@@ -4,7 +4,7 @@ namespace aorta
 layer App.Mismatched(contract: http.ApiContract, access_rules: AccessRules): App {
     fn guards() -> Guards fails { GuardError } { Guards.new(contract, access_rules)? }
     fn run(mut call: Call) {
-        provide { CurrentUser.Of(call.user()), Posts.Fake, Posts.Http.App } { call.run() }
+        provide { RequestScope(call.scope()), Posts.Fake, Posts.Http.App } { call.run() }
     }
 }
 
@@ -46,7 +46,7 @@ test "an app that runs other controllers than its guards describe doesn't start"
 /// Its guards describe Drafts only, but it runs a site that also has other routes.
 layer App.Wider: App {
     fn guards() -> Guards fails { GuardError } { Guards.new(Pair.Http.contract(), Pair.access_rules())? }
-    fn run(mut call: Call) { provide { App.Extra } { call.run() } }
+    fn run(mut call: Call) { provide { RequestScope(call.scope()), App.Extra } { call.run() } }
 }
 
 @derive(http.Api, Guarded)

@@ -18,14 +18,3 @@ pub shareable service Authenticator {
     /// The user `req` comes from, or `.None` when it names nobody the application knows.
     fn authenticate(req: http.Request) -> Option<User> fails { Unavailable }
 }
-
-/// The user on whose behalf the current request was made.
-pub service CurrentUser {
-    /// The current user. `.None` only on a public route that was called without signing in.
-    fn get() -> Option<User>
-}
-
-/// The current user of one request. Provide it around that request, never around the whole app.
-pub layer CurrentUser.Of(user: Option<User>): CurrentUser {
-    fn get() -> Option<User> { user.clone() }
-}

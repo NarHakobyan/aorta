@@ -1,0 +1,129 @@
+/// What handlers can know about the request they're answering, and how they refuse it.
+namespace aorta
+
+/// The user on whose behalf the current request was made.
+pub service CurrentUser {
+    /// The current user. `.None` only on a public route that was called without signing in.
+    fn user() -> Option<User>
+}
+
+/// The language the current request asked for.
+pub service CurrentLanguage {
+    /// One of the server's `languages`, or `.None` when the request named none of them.
+    fn language() -> Option<str>
+}
+
+/// Keeps what a handler said about refusing the current request, for its response. Use it through
+/// [[refuse]] and [[refuse_field]].
+pub service Refusals {
+    /// Remembers why the request is refused, replacing any earlier reason.
+    fn note(reason: Reason)
+    /// The last reason noted.
+    fn last() -> Option<Reason>
+}
+
+/// Who and what one request is about. Comes from [[Call.scope]].
+pub struct Scope {
+    priv user: Option<User>,
+    priv language: Option<str>,
+}
+
+/// Everything of one request that handlers can ask for: `provide { aorta.RequestScope(call.scope()), .. }`.
+/// Provide it around that request, never around the whole app.
+pub layer RequestScope(scope: Scope): CurrentUser, CurrentLanguage, Refusals {
+    let reason_slot: std.sync.Shared<std.sync.Mutex<Option<Reason>>> = std.sync.Shared.new_mutex<Option<Reason>>(.None)
+
+    fn user() -> Option<User> { scope.user.clone() }
+    fn language() -> Option<str> { scope.language.clone() }
+    fn note(reason: Reason) { std.sync.Shared.with_mutex(reason_slot, { mut r => r = .Some(reason.clone()) }) }
+    fn last() -> Option<Reason> { std.sync.Shared.with_mutex(reason_slot, { r => r.clone() }) }
+}
+
+/// A handler refused the request. Its response has `status`, and the code or field errors given
+/// to the function that made this value.
+@derive(Copy, Eq, Show)
+pub struct Refused { pub status: u16 }
+
+impl http.Status for Refused { fn status(e: Refused) -> u16 { e.status } }
+
+/// One thing wrong with one field of a request.
+@derive(std.Json, Eq, Show)
+pub struct FieldError {
+    /// The field's name, with a path for nested ones: `title[0].text`.
+    pub field: str,
+    /// Names the rule that was broken, for programs: `email`.
+    pub code: str,
+    /// Says what's wrong, for people.
+    pub message: str,
+}
+
+/// Why a request was refused.
+@derive(Eq, Show)
+pub struct Reason {
+    priv status: u16,
+    priv code: Option<str>,
+    priv errors: Vec<FieldError>,
+}
+
+/// Refuses the request with `status` and a `code` that programs can recognise:
+/// `fail aorta.refuse(404, "error.postNotFound")`.
+pub fn refuse(status: u16, code: str) -> Refused needs { Refusals } {
+    Refusals.note(Reason { status, code: .Some(code.clone()), errors: [] })
+    Refused { status }
+}
+
+/// Refuses the request with 422 because of one field, the way validation does. For rules that
+/// need more than the field itself, such as two fields that must match.
+pub fn refuse_field(field: str, code: str, message: str) -> Refused needs { Refusals } {
+    Refusals.note(Reason { status: 422, code: .None, errors: [FieldError { field: field.clone(), code: code.clone(), message: message.clone() }] })
+    Refused { status: 422 }
+}
+
+@derive(std.Json)
+priv struct CodeProblem { title: str, status: u16, code: str }
+
+@derive(std.Json)
+priv struct FieldProblems { title: str, status: u16, errors: Vec<FieldError> }
+
+priv fn explained(reason: Reason) -> http.Response {
+    let title = http.reason(reason.status)
+    match reason.code {
+        .Some(code) => http.Response.problem_json(reason.status, CodeProblem { title, status: reason.status, code: code.clone() })
+        .None => http.Response.problem_json(reason.status, FieldProblems { title, status: reason.status, errors: reason.errors.clone() })
+    }
+}
+
+/// The language `req` asks for, out of the server's: from `X-Language-Code`, `?lang`, `X-Lang` or
+/// `Accept-Language`, whichever first names a supported one.
+priv fn language_of(options: Options, req: http.Request) -> Option<str> {
+    if options.languages.is_empty() { return .None }
+    let query = std.bytes.to_str(req.query()) ?? ""
+    let asked: Vec<str> = [req.header("X-Language-Code") ?? "", std.url.query_param(query, "lang") ?? "", req.header("X-Lang") ?? ""]
+    for name in asked {
+        if supported(options.languages, name) is .Some(found) { return .Some(found) }
+    }
+    let best: Option<str> = .None
+    let best_weight: f64 = 0.0
+    for offer in (req.header("Accept-Language") ?? "").split(",") {
+        let parts = offer.split(";")
+        let weight: f64 = if parts.len() > 1 { std.num.parse_f64(parts[1].trim().replace("q=", "")) ?? 0.0 } else { 1.0 }
+        if weight > best_weight {
+            if supported(options.languages, parts[0].trim()) is .Some(found) {
+                best = .Some(found)
+                best_weight = weight
+            }
+        }
+    }
+    best
+}
+
+/// Matches `en_US` with `en-us` too, and with plain `en`.
+priv fn supported(languages: Vec<str>, name: str) -> Option<str> {
+    if name == "" { return .None }
+    let wanted = std.text.ascii_lower_str(name.replace("-", "_"))
+    for language in languages {
+        let known = std.text.ascii_lower_str(language)
+        if known == wanted || known.starts_with("${wanted}_") { return .Some(language.clone()) }
+    }
+    .None
+}

@@ -33,7 +33,7 @@ layer Shop.Fake: Shop {
 layer App.Shop: App {
     fn guards() -> Guards fails { GuardError } { Guards.new(Shop.Http.contract(), Shop.access_rules())? }
     fn run(mut call: Call) {
-        provide { CurrentUser.Of(call.user()), Shop.Fake, Shop.Http.App } { call.run() }
+        provide { RequestScope(call.scope()), Shop.Fake, Shop.Http.App } { call.run() }
     }
 }
 

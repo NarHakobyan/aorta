@@ -18,6 +18,8 @@ pub struct Options {
     /// Whether a proxy that sets `X-Forwarded-For` is in front. Only then can the server tell
     /// clients apart, for [[RateLimiter]] and the access log.
     pub behind_proxy: bool = false,
+    /// The languages the application speaks, such as `en_US`. See [[CurrentLanguage]].
+    pub languages: Vec<str> = [],
     /// The `WWW-Authenticate` header of a 401, which says how to sign in.
     pub challenge: str = "Bearer",
 }

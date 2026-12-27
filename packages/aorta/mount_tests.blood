@@ -61,7 +61,7 @@ layer Site.Fake: Site needs { Reports, Drafts } {
 layer App.Site: App {
     fn guards() -> Guards fails { GuardError } { Guards.new(Site.Http.contract(), Site.access_rules())? }
     fn run(mut call: Call) {
-        provide { CurrentUser.Of(call.user()), Reports.Fake, Drafts.Fake, Site.Fake, Site.Http.App } { call.run() }
+        provide { RequestScope(call.scope()), Reports.Fake, Drafts.Fake, Site.Fake, Site.Http.App } { call.run() }
     }
 }
 
@@ -127,7 +127,7 @@ layer Company.Fake: Company needs { Drafts, Team } {
 layer App.Company: App {
     fn guards() -> Guards fails { GuardError } { Guards.new(Company.Http.contract(), Company.access_rules())? }
     fn run(mut call: Call) {
-        provide { CurrentUser.Of(call.user()), Reports.Fake, Drafts.Fake, Team.Fake, Company.Fake, Company.Http.App } { call.run() }
+        provide { RequestScope(call.scope()), Reports.Fake, Drafts.Fake, Team.Fake, Company.Fake, Company.Http.App } { call.run() }
     }
 }
 

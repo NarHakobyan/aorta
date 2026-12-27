@@ -23,7 +23,7 @@ layer Posts.Fake: Posts needs { CurrentUser } {
     fn list() -> str { "posts" }
     fn one(id: u64) -> str { "post $id" }
     fn remove(id: u64) -> str { "removed $id" }
-    fn author() -> str { match CurrentUser.get() { .Some(user) => user.id, .None => "nobody" } }
+    fn author() -> str { match CurrentUser.user() { .Some(user) => user.id, .None => "nobody" } }
 }
 
 /// Reads `Authorization: Bearer <id>:<role>,<role>`.
@@ -39,7 +39,7 @@ layer Authenticator.Spelled: Authenticator {
 layer App.Posts: App {
     fn guards() -> Guards fails { GuardError } { Guards.new(Posts.Http.contract(), Posts.access_rules())? }
     fn run(mut call: Call) {
-        provide { CurrentUser.Of(call.user()), Posts.Fake, Posts.Http.App } { call.run() }
+        provide { RequestScope(call.scope()), Posts.Fake, Posts.Http.App } { call.run() }
     }
 }
 
