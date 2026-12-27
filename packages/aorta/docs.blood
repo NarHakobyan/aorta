@@ -9,8 +9,11 @@ pub struct Docs {
     priv types: Types,
     /// Schemas of bodies and answers, for routes such as `POST /import`.
     priv forms: Vec<(str, std.json.Value)>,
-    priv answers: Vec<(str, std.json.Value)>,
+    priv answers: Vec<Answer>,
 }
+
+/// What a route that builds its own response answers with.
+priv struct Answer { route: str, media: str, schema: Option<std.json.Value> }
 
 /// A route takes or answers a type that nobody described with [[Docs.with]].
 @derive(Eq, Show)
@@ -40,7 +43,14 @@ pub fn Docs.form<T: Schema>(move d: Docs, route: str, files: Vec<str>) -> Docs {
 /// Says that `route`, which builds its own `http.Response`, answers with a `T` as JSON.
 pub fn Docs.answers<T: Schema>(move d: Docs, route: str) -> Docs {
     let schema = T.schema(mut d.types)
-    d.answers.push((route.clone(), schema))
+    d.answers.push(Answer { route: route.clone(), media: "application/json", schema: .Some(schema) })
+    d
+}
+
+/// Says that `route`, which builds its own `http.Response`, answers with something else than a
+/// type of the application, such as `text/html`.
+pub fn Docs.answers_as(move d: Docs, route: str, media: str) -> Docs {
+    d.answers.push(Answer { route: route.clone(), media: media.clone(), schema: .None })
     d
 }
 
@@ -166,7 +176,11 @@ priv fn refusal(why: str) -> std.json.Value {
 
 priv fn answer_of(d: Docs, route: str, endpoint: http.EndpointContract) -> std.json.Value fails { Undocumented } {
     if endpoint.response_type == "()" { return json_object([("description", json_text("Done, with an empty body."))]) }
-    let schema = match d.answers.find({ a => a.0 == route }) { .Some((_, found)) => found.clone(), .None => schema_named(d, route, endpoint.response_type)? }
+    if d.answers.find({ a => a.route == route }) is .Some(own) {
+        let shape = match own.schema { .Some(schema) => json_object([("schema", schema.clone())]), .None => json_object([]) }
+        return json_object([("description", json_text("Success.")), ("content", json_object([(own.media.clone(), shape)]))])
+    }
+    let schema = schema_named(d, route, endpoint.response_type)?
     let media: str = if endpoint.response_type == "str" { "text/plain" } else { "application/json" }
     json_object([("description", json_text("Success.")), ("content", json_object([(media, json_object([("schema", schema)]))]))])
 }
