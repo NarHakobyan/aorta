@@ -13,12 +13,17 @@ service Posts {
     @http.delete(path: "/posts/{id}")
     @aorta.roles(any: "admin, editor")
     fn remove(id: u64) -> str
+
+    @http.get(path: "/author")
+    @aorta.public
+    fn author() -> str
 }
 
-layer Posts.Fake: Posts {
+layer Posts.Fake: Posts needs { CurrentUser } {
     fn list() -> str { "posts" }
     fn one(id: u64) -> str { "post $id" }
     fn remove(id: u64) -> str { "removed $id" }
+    fn author() -> str { match CurrentUser.get() { .Some(user) => user.id, .None => "nobody" } }
 }
 
 /// Reads `Authorization: Bearer <id>:<role>,<role>`.
@@ -68,5 +73,13 @@ test "a role route refuses everyone else" {
         assert refused.status == 403
         assert refused.content_type() is .Some("application/problem+json")
         assert call(http.TestReq.delete("/posts/1").bearer("cy:administrator"))?.status == 403
+    }
+}
+
+test "a handler sees the user of its own request" {
+    provide { Authenticator.Spelled, App.Posts } {
+        assert call(http.TestReq.get("/author").bearer("ada:"))?.body_text()? == "ada"
+        assert call(http.TestReq.get("/author").bearer("bob:"))?.body_text()? == "bob"
+        assert call(http.TestReq.get("/author"))?.body_text()? == "nobody"
     }
 }

@@ -1,0 +1,88 @@
+namespace aorta
+
+// Reports and Drafts have the same operations and paths but opposite rules, so a rule applied to
+// the wrong mount shows up as a wrong status.
+
+@derive(http.Api, Guarded)
+service Reports {
+    @http.get(path: "/")
+    @aorta.roles(any: "admin")
+    fn list() -> str
+
+    @http.get(path: "/{id}")
+    @aorta.public
+    fn one(id: u64) -> str
+}
+
+layer Reports.Fake: Reports {
+    fn list() -> str { "reports" }
+    fn one(id: u64) -> str { "report $id" }
+}
+
+@derive(http.Api, Guarded)
+service Drafts {
+    @http.get(path: "/")
+    @aorta.public
+    fn list() -> str
+
+    @http.get(path: "/{id}")
+    @aorta.roles(any: "admin")
+    fn one(id: u64) -> str
+}
+
+layer Drafts.Fake: Drafts {
+    fn list() -> str { "drafts" }
+    fn one(id: u64) -> str { "draft $id" }
+}
+
+/// Mounts come before and after a direct route on purpose: `http` numbers direct routes first.
+@derive(http.Api, Guarded)
+@http.Api(prefix: "/v1")
+service Site {
+    @http.mount(path: "/reports")
+    @aorta.mounted(rules: Reports.access_rules)
+    fn reports(mut r: http.At<Reports.Http.Routes>) -> http.Response
+
+    @http.get(path: "/account")
+    @aorta.signed_in
+    fn account() -> str
+
+    @http.mount(path: "/drafts")
+    @aorta.mounted(rules: Drafts.access_rules)
+    fn drafts(mut r: http.At<Drafts.Http.Routes>) -> http.Response
+}
+
+layer Site.Fake: Site needs { Reports, Drafts } {
+    fn reports(mut r: http.At<Reports.Http.Routes>) -> http.Response { Reports.Http.handle(mut r) }
+    fn account() -> str { "account" }
+    fn drafts(mut r: http.At<Drafts.Http.Routes>) -> http.Response { Drafts.Http.handle(mut r) }
+}
+
+layer App.Site: App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { let _ = Site.Http.Routes.register(mut b, 0)? }
+    fn guards() -> Guards fails { GuardError } { Guards.new(Site.Http.contract(), Site.access_rules())? }
+    fn handle(mut req: http.Request, user: Option<User>) -> http.Response {
+        provide { CurrentUser.Of(user), Reports.Fake, Drafts.Fake, Site.Fake, Site.Http.App } { http.App.handle(mut req) }
+    }
+}
+
+priv fn anonymous(path: str) -> u16 needs { App, Authenticator } fails { GuardError } {
+    call(http.TestReq.get(path))?.status
+}
+
+test "every mounted route keeps its own rule" {
+    provide { Authenticator.Spelled, App.Site } {
+        assert anonymous("/v1/reports")? == 401
+        assert anonymous("/v1/reports/1")? == 200
+        assert anonymous("/v1/account")? == 401
+        assert anonymous("/v1/drafts")? == 200
+        assert anonymous("/v1/drafts/1")? == 401
+    }
+}
+
+test "an allowed user reaches the mounted controller it asked for" {
+    provide { Authenticator.Spelled, App.Site } {
+        assert call(http.TestReq.get("/v1/reports").bearer("ada:admin"))?.body_text()? == "reports"
+        assert call(http.TestReq.get("/v1/drafts/7").bearer("ada:admin"))?.body_text()? == "draft 7"
+    }
+}
