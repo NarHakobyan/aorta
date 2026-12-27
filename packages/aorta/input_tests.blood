@@ -163,3 +163,17 @@ test "an id in a path is a UUID" {
     assert id.text() == "0198f0a2-7c1b-7d3e-8f00-000000000001"
     assert (try http.ParamValue.from_param<Id>("7")).is_err()
 }
+
+@derive(Input)
+struct Links {
+    @aorta.Input(upper: true)
+    pub code: str,
+    @aorta.Input(bare_link: true)
+    pub site: str,
+}
+
+test "text can be turned into capitals, and links cleaned up" {
+    let read = std.json.decode<Links>(r#"{"code":" ab1 ","site":"https://linkedin.com/in/ada//?trk=x"}"#)?
+    assert read.code == "AB1"
+    assert read.site == "https://linkedin.com/in/ada"
+}

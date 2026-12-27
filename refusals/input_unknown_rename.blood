@@ -1,0 +1,8 @@
+// expect: `rename_all` can only be "camelCase"
+namespace program
+
+@derive(aorta.Input)
+@aorta.Input(rename_all: "kebab-case")
+struct Thing {
+    name: str,
+}

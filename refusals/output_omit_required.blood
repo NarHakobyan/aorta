@@ -1,0 +1,8 @@
+// expect: name: `omit_none` is for an `Option`
+namespace program
+
+@derive(aorta.Output)
+struct Thing {
+    @aorta.Output(omit_none: true)
+    name: str,
+}

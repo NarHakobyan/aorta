@@ -9,6 +9,10 @@ pub struct Input.Attrs {
     pub rename_all: str = "",
     /// Turns text into lower case.
     pub lower: bool = false,
+    /// Turns text into capitals.
+    pub upper: bool = false,
+    /// Drops everything after `?` and the slashes at the end, as in links people paste.
+    pub bare_link: bool = false,
     /// Drops spaces, dashes, dots and brackets, as people write them in phone numbers.
     pub compact: bool = false,
     /// Keeps line breaks and repeated spaces, which otherwise become one space.
@@ -102,7 +106,12 @@ priv fn tidy(text: str, how: Input.Attrs) -> str {
     } else if !how.multiline {
         out = std.text.join([w.clone() for w in out.replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ") if w != ""], " ")
     }
-    if how.lower { std.text.lower(out) } else { out }
+    if how.bare_link {
+        out = out.split("?")[0].clone()
+        while out.ends_with("/") { out = out[0..out.len() - 1].clone() }
+    }
+    if how.lower { return std.text.lower(out) }
+    if how.upper { std.text.upper(out) } else { out }
 }
 
 impl Input for bool {

@@ -147,7 +147,7 @@ priv fn snake(name: str) -> str {
 
 priv fn how_expr(s: std.meta.Schema, mut b: std.meta.Builder, field: str, refined: Option<std.meta.Refined>, how: Vec<std.meta.AttrArg>, output: bool) -> std.meta.Expr fails { std.meta.Refused } {
     let inits: Vec<std.meta.FieldInit> = []
-    for key in ["lower", "compact", "multiline", "blank", "exact"] {
+    for key in ["lower", "upper", "bare_link", "compact", "multiline", "blank", "exact"] {
         // What this application wrote is read back as it was written.
         let on = if output { key == "exact" || key == "blank" } else { std.meta.attr_bool(how, key)? }
         inits.push(std.meta.FieldInit { name: key.clone(), value: std.meta.push_expr(mut b, .Bool { value: on }) })

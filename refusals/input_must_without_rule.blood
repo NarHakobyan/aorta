@@ -1,0 +1,8 @@
+// expect: name: `must` describes the rule of a refined type, and this field has none
+namespace program
+
+@derive(aorta.Input)
+struct Thing {
+    @aorta.Input(must: "be nice")
+    name: str,
+}

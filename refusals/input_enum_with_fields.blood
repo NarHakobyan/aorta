@@ -1,0 +1,5 @@
+// expect: Custom: @derive(aorta.Input) needs an enum whose variants have no fields
+namespace program
+
+@derive(aorta.Input)
+enum Colour { Red, Custom { hex: str } }
