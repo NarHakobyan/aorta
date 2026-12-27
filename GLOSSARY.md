@@ -62,6 +62,20 @@ _Avoid_: Exception, error response
 What exists for one request only: its current user, its language, and its refusal if there is one.
 _Avoid_: Context, session, request container
 
+### Data
+
+**Entity**:
+A description of one table, whose values are its rows.
+_Avoid_: Model, record
+
+**Relation**:
+A link from an entity to the rows of another that belong to it, or that it belongs to.
+_Avoid_: Association, reference
+
+**Migration**:
+One numbered change to a database's tables, and how to undo it.
+_Avoid_: Revision, schema change
+
 ### Dependency injection
 
 **Service**:
