@@ -1,0 +1,16 @@
+// expect: ok: check
+namespace program
+
+@derive(http.Api, aorta.Guarded)
+service Notes {
+    @http.get(path: "/")
+    @aorta.roles(any: "admin, editor")
+    fn list() -> str
+}
+
+@derive(http.Api, aorta.Guarded)
+service Root {
+    @http.mount(path: "/notes")
+    @aorta.mounted(rules: Notes.access_rules)
+    fn notes(mut r: http.At<Notes.Http.Routes>) -> http.Response
+}

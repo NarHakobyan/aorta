@@ -1,0 +1,15 @@
+// expect: Notes.access_rules is not bound
+namespace program
+
+@derive(http.Api)
+service Notes {
+    @http.get(path: "/")
+    fn list() -> str
+}
+
+@derive(http.Api, aorta.Guarded)
+service Root {
+    @http.mount(path: "/notes")
+    @aorta.mounted(rules: Notes.access_rules)
+    fn notes(mut r: http.At<Notes.Http.Routes>) -> http.Response
+}

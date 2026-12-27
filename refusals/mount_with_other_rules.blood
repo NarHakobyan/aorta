@@ -1,0 +1,23 @@
+// expect: notes: program.Users.access_rules aren't the rules of the mounted controller
+namespace program
+
+@derive(http.Api, aorta.Guarded)
+service Notes {
+    @http.get(path: "/")
+    @aorta.signed_in
+    fn list() -> str
+}
+
+@derive(http.Api, aorta.Guarded)
+service Users {
+    @http.get(path: "/")
+    @aorta.public
+    fn list() -> str
+}
+
+@derive(http.Api, aorta.Guarded)
+service Root {
+    @http.mount(path: "/notes")
+    @aorta.mounted(rules: Users.access_rules)
+    fn notes(mut r: http.At<Notes.Http.Routes>) -> http.Response
+}

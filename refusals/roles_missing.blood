@@ -1,0 +1,9 @@
+// expect: list: @aorta.roles names no role
+namespace program
+
+@derive(http.Api, aorta.Guarded)
+service Notes {
+    @http.get(path: "/")
+    @aorta.roles
+    fn list() -> str
+}

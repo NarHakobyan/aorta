@@ -1,0 +1,10 @@
+// expect: list: route has more than one access rule
+namespace program
+
+@derive(http.Api, aorta.Guarded)
+service Notes {
+    @http.get(path: "/")
+    @aorta.public
+    @aorta.roles(any: "admin")
+    fn list() -> str
+}

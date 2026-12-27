@@ -1,0 +1,9 @@
+// expect: list: unknown key `all` on @aorta.roles
+namespace program
+
+@derive(http.Api, aorta.Guarded)
+service Notes {
+    @http.get(path: "/")
+    @aorta.roles(any: "admin", all: "editor")
+    fn list() -> str
+}

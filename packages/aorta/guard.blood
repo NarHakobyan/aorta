@@ -7,6 +7,9 @@ namespace aorta
 pub struct GuardError { pub route: str }
 
 /// Every route of an application with its access rule.
+///
+/// Keyed by method and full path, not by `http`'s route ids: the router numbers a controller's own
+/// routes before its mounts, while a contract lists both in the order they're written.
 pub struct Guards { priv rules: Map<str, Rule> }
 
 /// Pairs the routes of the root controller's `contract` with its `access_rules`. Both list them
@@ -37,6 +40,7 @@ priv fn Guards.rule_for(g: Guards, req: http.Request) -> Option<Rule> {
     if req.method() is .Head { g.rules.lookup(route_key(.Get, path)) } else { .None }
 }
 
+@derive(Copy)
 priv enum Verdict { Allow, SignInFirst, Forbid }
 
 priv fn verdict(rule: Rule, user: Option<User>) -> Verdict {

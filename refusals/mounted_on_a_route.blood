@@ -1,0 +1,16 @@
+// expect: list: @aorta.mounted only goes on an @http.mount
+namespace program
+
+@derive(http.Api, aorta.Guarded)
+service Notes {
+    @http.get(path: "/")
+    @aorta.mounted(rules: Users.access_rules)
+    fn list() -> str
+}
+
+@derive(http.Api, aorta.Guarded)
+service Users {
+    @http.get(path: "/")
+    @aorta.public
+    fn list() -> str
+}

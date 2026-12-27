@@ -1,0 +1,15 @@
+// expect: notes: mount doesn't say where its access rules are
+namespace program
+
+@derive(http.Api, aorta.Guarded)
+service Notes {
+    @http.get(path: "/")
+    @aorta.public
+    fn list() -> str
+}
+
+@derive(http.Api, aorta.Guarded)
+service Root {
+    @http.mount(path: "/notes")
+    fn notes(mut r: http.At<Notes.Http.Routes>) -> http.Response
+}

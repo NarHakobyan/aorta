@@ -42,7 +42,7 @@ pub struct AccessRules {
     derive_guarded,
     outputs: ["fn {T}.access_rules"],
     uses: [
-        public, signed_in, roles, mounted, AccessRules,
+        public, signed_in, roles, mounted, http.mount, AccessRules,
         aorta.internal.no_rules, aorta.internal.with_public, aorta.internal.with_signed_in, aorta.internal.with_roles,
         aorta.internal.with_mounted,
     ],
@@ -88,44 +88,109 @@ pub fn derive_guarded(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.met
     let std.meta.DefShape.Service { ops, .. } = info.shape else {
         fail std.meta.Refused { field: "", reason: "@derive(aorta.Guarded) goes on a controller, which is a service" }
     }
-    let public_id = std.meta.declared_use(s, "aorta.public")?.id
-    let signed_in_id = std.meta.declared_use(s, "aorta.signed_in")?.id
-    let roles_id = std.meta.declared_use(s, "aorta.roles")?.id
-    let mounted_id = std.meta.declared_use(s, "aorta.mounted")?.id
-    let with_public = std.meta.declared_use(s, "aorta.internal.with_public")?
-    let with_signed_in = std.meta.declared_use(s, "aorta.internal.with_signed_in")?
-    let with_roles = std.meta.declared_use(s, "aorta.internal.with_roles")?
-    let with_mounted = std.meta.declared_use(s, "aorta.internal.with_mounted")?
     let b = std.meta.builder(s)
     let controller = std.meta.str_lit(mut b, info.name)
     let rules = call_expr(mut b, std.meta.declared_use(s, "aorta.internal.no_rules")?, [lent(controller)])
     for op in ops {
         let operation = std.meta.str_lit(mut b, op.sig.name)
-        let found: u64 = 0
-        for a in op.attrs {
-            if a.by.id == public_id {
+        match written_rule(s, op)? {
+            .Public => {
+                let with_public = std.meta.declared_use(s, "aorta.internal.with_public")?
                 rules = call_expr(mut b, with_public, [owned(rules), lent(operation)])
-                found += 1
-            } else if a.by.id == signed_in_id {
+            }
+            .SignedIn => {
+                let with_signed_in = std.meta.declared_use(s, "aorta.internal.with_signed_in")?
                 rules = call_expr(mut b, with_signed_in, [owned(rules), lent(operation)])
-                found += 1
-            } else if a.by.id == roles_id {
-                let any = std.meta.str_lit(mut b, std.meta.attr_str(a.args, "any", "")?)
-                rules = call_expr(mut b, with_roles, [owned(rules), lent(operation), lent(any)])
-                found += 1
-            } else if a.by.id == mounted_id {
-                let .Some(source) = std.meta.attr_fn(a.args, "rules")? else {
-                    fail std.meta.Refused { field: op.sig.name.clone(), reason: "@aorta.mounted needs the controller's rules: @aorta.mounted(rules: Notes.access_rules)" }
-                }
+            }
+            .Roles { any } => {
+                let with_roles = std.meta.declared_use(s, "aorta.internal.with_roles")?
+                let names = std.meta.str_lit(mut b, any)
+                rules = call_expr(mut b, with_roles, [owned(rules), lent(operation), lent(names)])
+            }
+            .Mounted { source } => {
+                let with_mounted = std.meta.declared_use(s, "aorta.internal.with_mounted")?
                 let mounted_rules = call_expr(mut b, source, [])
                 rules = call_expr(mut b, with_mounted, [owned(rules), lent(mounted_rules)])
-                found += 1
             }
         }
-        if found == 0 { fail std.meta.Refused { field: op.sig.name.clone(), reason: "route has no access rule: add @aorta.public, @aorta.signed_in or @aorta.roles(any: ..)" } }
     }
     let rules_ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "aorta.AccessRules")?)
     std.meta.items(b, [std.meta.Item.Fn { name: "${info.name}.access_rules", params: [], return_type: rules_ty, needs: [], overflow: .Default, body: rules }])
+}
+
+/// The one rule attribute written on an operation.
+priv enum Written {
+    Public,
+    SignedIn,
+    Roles { any: str },
+    Mounted { source: std.meta.Def },
+}
+
+/// Reads the rule on `op`, refusing anything but exactly one that fits it.
+priv fn written_rule(s: std.meta.Schema, op: std.meta.OpSig) -> Written fails { std.meta.Refused } {
+    let public_id = std.meta.declared_use(s, "aorta.public")?.id
+    let signed_in_id = std.meta.declared_use(s, "aorta.signed_in")?.id
+    let roles_id = std.meta.declared_use(s, "aorta.roles")?.id
+    let mounted_id = std.meta.declared_use(s, "aorta.mounted")?.id
+    let mount_id = std.meta.declared_use(s, "http.mount")?.id
+    let is_mount = op.attrs.any({ a => a.by.id == mount_id })
+    let written: Vec<Written> = []
+    for a in op.attrs {
+        if a.by.id == public_id {
+            if a.args.len() > 0 { fail refused(op, "@aorta.public takes no arguments") }
+            written.push(.Public)
+        } else if a.by.id == signed_in_id {
+            if a.args.len() > 0 { fail refused(op, "@aorta.signed_in takes no arguments") }
+            written.push(.SignedIn)
+        } else if a.by.id == roles_id {
+            written.push(.Roles { any: written_roles(op, a.args)? })
+        } else if a.by.id == mounted_id {
+            if !is_mount { fail refused(op, "@aorta.mounted only goes on an @http.mount") }
+            written.push(.Mounted { source: written_source(s, op, a.args)? })
+        }
+    }
+    if written.len() > 1 { fail refused(op, "route has more than one access rule: keep one") }
+    let .Some(rule) = written.get_cloned(0) else {
+        if is_mount { fail refused(op, "mount doesn't say where its access rules are: add @aorta.mounted(rules: <Controller>.access_rules)") }
+        fail refused(op, "route has no access rule: add @aorta.public, @aorta.signed_in or @aorta.roles(any: ..)")
+    }
+    if is_mount && !(rule is .Mounted { .. }) {
+        fail refused(op, "a mount can't have a rule of its own: use @aorta.mounted(rules: <Controller>.access_rules)")
+    }
+    rule
+}
+
+priv fn written_roles(op: std.meta.OpSig, args: Vec<std.meta.AttrArg>) -> str fails { std.meta.Refused } {
+    for arg in args {
+        if arg.key != "any" { fail refused(op, "unknown key `${arg.key}` on @aorta.roles: write @aorta.roles(any: \"admin, editor\")") }
+    }
+    let any = std.meta.attr_str(args, "any", "")?
+    if any.trim() == "" { fail refused(op, "@aorta.roles names no role: write @aorta.roles(any: \"admin, editor\")") }
+    if role_names(any).contains("") { fail refused(op, "@aorta.roles has an empty role name") }
+    any
+}
+
+/// The `access_rules` a mount points at, which must belong to the controller it mounts.
+priv fn written_source(s: std.meta.Schema, op: std.meta.OpSig, args: Vec<std.meta.AttrArg>) -> std.meta.Def fails { std.meta.Refused } {
+    let .Some(source) = std.meta.attr_fn(args, "rules")? else {
+        fail refused(op, "@aorta.mounted needs the controller's rules: write @aorta.mounted(rules: <Controller>.access_rules)")
+    }
+    let source_path = std.meta.def_info(s, source).path
+    for p in op.sig.params {
+        if s.types[p.ty.id] is .Named { args: tables, .. } {
+            for table in tables {
+                if s.types[table.id] is .Named { def, .. } {
+                    let table_path = std.meta.def_info(s, def).path
+                    if table_path.ends_with(".Http.Routes") && table_path.replace(".Http.Routes", ".access_rules") == source_path { return source }
+                }
+            }
+        }
+    }
+    fail refused(op, "$source_path aren't the rules of the mounted controller")
+}
+
+priv fn refused(op: std.meta.OpSig, reason: str) -> std.meta.Refused {
+    std.meta.Refused { field: op.sig.name.clone(), reason: reason.clone() }
 }
 
 priv fn call_expr(mut b: std.meta.Builder, callee: std.meta.Def, args: Vec<std.meta.CallArg>) -> std.meta.Expr {

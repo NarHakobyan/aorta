@@ -21,7 +21,7 @@ _Avoid_: App router, main module
 ### Access
 
 **Access Rule**:
-A route's statement of who may call it: anyone, or only users with a given role. Every route has one.
+A route's statement of who may call it: anyone, any signed-in user, or only users with one of the named roles. Every route has exactly one.
 _Avoid_: Permission, policy, decorator
 
 **Guard**:

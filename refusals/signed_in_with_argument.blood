@@ -1,0 +1,9 @@
+// expect: list: @aorta.signed_in takes no arguments
+namespace program
+
+@derive(http.Api, aorta.Guarded)
+service Notes {
+    @http.get(path: "/")
+    @aorta.signed_in(role: "admin")
+    fn list() -> str
+}

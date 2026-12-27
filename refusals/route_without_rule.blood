@@ -1,0 +1,8 @@
+// expect: list: route has no access rule
+namespace program
+
+@derive(http.Api, aorta.Guarded)
+service Notes {
+    @http.get(path: "/")
+    fn list() -> str
+}

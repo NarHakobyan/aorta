@@ -1,0 +1,16 @@
+// expect: notes: a mount can't have a rule of its own
+namespace program
+
+@derive(http.Api, aorta.Guarded)
+service Notes {
+    @http.get(path: "/")
+    @aorta.signed_in
+    fn list() -> str
+}
+
+@derive(http.Api, aorta.Guarded)
+service Root {
+    @http.mount(path: "/notes")
+    @aorta.public
+    fn notes(mut r: http.At<Notes.Http.Routes>) -> http.Response
+}
