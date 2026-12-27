@@ -1,0 +1,9 @@
+/// `aorta.s3`: stores files in Amazon S3 or anything that speaks its API, such as MinIO.
+Package {
+    name: "aorta.s3"
+    version: "0.1.0"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}
