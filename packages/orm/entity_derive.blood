@@ -1,6 +1,11 @@
 /// The deriver behind `@derive(aorta.orm.Entity)`.
 namespace aorta.orm
 
+/// The attributes that go on the struct. `was` can go on both.
+priv const ON_STRUCT: [str; 4] = ["table", "was", "unique_together", "index_together"]
+
+priv const ACTIONS: [str; 5] = ["CASCADE", "RESTRICT", "SET NULL", "SET DEFAULT", "NO ACTION"]
+
 /// A field that is a column.
 priv struct PlannedColumn {
     field: str,
@@ -11,6 +16,9 @@ priv struct PlannedColumn {
     inner: std.meta.Ty,
     /// What an insert says about it.
     given: Given,
+    was: str,
+    sql_type: str,
+    default: str,
 }
 
 /// Who decides what a column has in a new row.
@@ -36,10 +44,18 @@ priv struct PlannedRelation {
     theirs: str,
     /// A column of the other table, or empty.
     order: str,
+    /// Whether `mine` is a foreign key, and what it does.
+    here: bool,
+    on_delete: str,
+    on_update: str,
 }
 
 priv struct Plan {
     table: str,
+    was: str,
+    /// Columns with `,` between them, and `;` between rules.
+    uniques: str,
+    indexes: str,
     key: str,
     key_type: std.meta.Ty,
     /// Whether the key is an `aorta.Id`, which an insert makes.
@@ -87,6 +103,30 @@ priv fn named_field(s: std.meta.Schema, fields: Vec<std.meta.Field>, owner: str,
     found
 }
 
+priv fn action_of(f: std.meta.Field, key: str, here: str) -> str fails { std.meta.Refused } {
+    let found = std.meta.attr_str(f.attrs, key, "")?
+    if found != "" && here == "" { fail refused(f.name, "`$key` goes next to `here`") }
+    if found != "" && !ACTIONS.to_vec().contains(found) { fail refused(f.name, "`$key` can be ${std.text.join(ACTIONS.to_vec(), ", ")}") }
+    found
+}
+
+/// The columns of the fields that `key` on the struct names, as rules.
+priv fn rules_of(s: std.meta.Schema, key: str, fields: Vec<std.meta.Field>, owner: str) -> Vec<str> fails { std.meta.Refused } {
+    let out: Vec<str> = []
+    for rule in std.meta.attr_str(std.meta.def_attrs(s, s.target), key, "")?.split(";") {
+        if rule.trim() == "" { continue }
+        let columns: Vec<str> = []
+        for name in rule.split(",") {
+            let column = column_name(named_field(s, fields, owner, name.trim(), "")?)?
+            if columns.contains(column) { fail refused("", "`$key` names `${name.trim()}` twice") }
+            columns.push(column)
+        }
+        if columns.len() < 2 { fail refused("", "`$key` is for several fields. For one, mark that field") }
+        out.push(std.text.join(columns, ","))
+    }
+    out
+}
+
 priv fn planned_relation(s: std.meta.Schema, f: std.meta.Field, other: std.meta.Ty, many: bool, own_name: str, own: Vec<std.meta.Field>) -> PlannedRelation fails { std.meta.Refused } {
     let .Named { def, .. } = s.types[other.id] else { fail refused(f.name, "a relation leads to another entity") }
     let other_name = std.meta.def_info(s, def).name
@@ -97,17 +137,22 @@ priv fn planned_relation(s: std.meta.Schema, f: std.meta.Field, other: std.meta.
     if many && here != "" { fail refused(f.name, "`here` leads to one row, so this has to be a `One`") }
     if (here == "") == (there == "") { fail refused(f.name, "say which field connects the two: `here` for a field of $own_name, or `there` for a field of $other_name") }
     if !many && order != "" { fail refused(f.name, "`order` sorts the rows of a `Many`") }
+    let on_delete = action_of(f, "on_delete", here)?
+    let on_update = action_of(f, "on_update", here)?
     let sorted_by = if order == "" { "" } else { column_name(named_field(s, theirs, other_name, order, f.name)?)? }
     if here != "" {
         let mine = named_field(s, own, own_name, here, f.name)?
         let key = key_among(theirs, other_name, f.name)?
-        return PlannedRelation { field: f.name.clone(), other, many, mine: column_name(mine)?, theirs: column_name(key)?, order: sorted_by }
+        for act in [on_delete.clone(), on_update.clone()] {
+            if act == "SET NULL" && std.meta.instance_item(s, mine.ty, "std.Option") is .None { fail refused(f.name, "`SET NULL` needs `$here` to be an `Option`") }
+        }
+        return PlannedRelation { field: f.name.clone(), other, many, mine: column_name(mine)?, theirs: column_name(key)?, order: sorted_by, here: true, on_delete, on_update }
     }
     let field = named_field(s, theirs, other_name, there, f.name)?
     if !many && !std.meta.attr_bool(field.attrs, "unique")? && !std.meta.attr_bool(field.attrs, "pk")? {
         fail refused(f.name, "several rows of $other_name can have the same `$there`: use a `Many`, or mark that field `unique: true`")
     }
-    PlannedRelation { field: f.name.clone(), other, many, mine: column_name(key_among(own, own_name, f.name)?)?, theirs: column_name(field)?, order: sorted_by }
+    PlannedRelation { field: f.name.clone(), other, many, mine: column_name(key_among(own, own_name, f.name)?)?, theirs: column_name(field)?, order: sorted_by, here: false, on_delete, on_update }
 }
 
 priv fn is_a(s: std.meta.Schema, ty: std.meta.Ty, path: str) -> bool { if s.types[ty.id] is .Named { def, .. } { std.meta.def_info(s, def).path == path } else { false } }
@@ -134,19 +179,22 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
     std.meta.check_target_non_generic(s, "aorta.orm.Entity")?
     let on_struct = std.meta.def_attrs(s, s.target)
     for a in on_struct {
-        if !["table", "unique_together", "index_together"].to_vec().contains(a.key) { fail refused("", "`${a.key}` goes on a field, not on the struct") }
+        if !ON_STRUCT.to_vec().contains(a.key) { fail refused("", "`${a.key}` goes on a field, not on the struct") }
     }
     let table = std.meta.attr_str(on_struct, "table", "")?
     if table == "" { fail refused("", "say which table: @aorta.orm.Entity(table: \"...\")") }
     if !is_name(table) { fail refused("", "`$table` can't be a table's name") }
     let key = key_among(fields, info.name, "")?
     if std.meta.instance_item(s, key.ty, "std.Option") is .Some(_) { fail refused(key.name, "a primary key can't be NULL") }
+    let was = std.meta.attr_str(on_struct, "was", "")?
+    let uniques = rules_of(s, "unique_together", fields, info.name)?
+    let indexes = rules_of(s, "index_together", fields, info.name)?
     let updated: str = ""
     let columns: Vec<PlannedColumn> = []
     let relations: Vec<PlannedRelation> = []
     for f in fields {
         for a in f.attrs {
-            if ["table", "unique_together", "index_together"].to_vec().contains(a.key) { fail refused(f.name, "`${a.key}` goes on the struct, not on a field") }
+            if a.key != "was" && ON_STRUCT.to_vec().contains(a.key) { fail refused(f.name, "`${a.key}` goes on the struct, not on a field") }
             let for_relation = ["here", "there", "order", "on_delete", "on_update"].to_vec().contains(a.key)
             if for_relation != (relation_of(s, f) is .Some(_)) { fail refused(f.name, if for_relation { "`${a.key}` is for relations, which are a `One` or a `Many`" } else { "`${a.key}` is for columns" }) }
         }
@@ -160,10 +208,18 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
             if updated != "" { fail refused(f.name, "only one column can say when a row last changed") }
             updated = name.clone()
         }
-        columns.push(PlannedColumn { field: f.name.clone(), name, whole: f.ty, inner: std.meta.instance_item(s, f.ty, "std.Option") ?? f.ty, given: given_by(s, f, key.name)? })
+        let unique = std.meta.attr_bool(f.attrs, "unique")?
+        let index = std.meta.attr_bool(f.attrs, "index")?
+        if (unique || index) && f.name == key.name { fail refused(f.name, "a primary key is already unique and indexed") }
+        if unique && index { fail refused(f.name, "`unique` already makes finding rows by it fast") }
+        if unique { uniques.push(name.clone()) }
+        if index { indexes.push(name.clone()) }
+        let timed = std.meta.attr_bool(f.attrs, "created")? || std.meta.attr_bool(f.attrs, "updated")?
+        let default = if timed { "now()" } else { std.meta.attr_str(f.attrs, "default", "")? }
+        columns.push(PlannedColumn { field: f.name.clone(), name, whole: f.ty, inner: std.meta.instance_item(s, f.ty, "std.Option") ?? f.ty, given: given_by(s, f, key.name)?, was: std.meta.attr_str(f.attrs, "was", "")?, sql_type: std.meta.attr_str(f.attrs, "sql_type", "")?, default })
     }
     let makes_key = given_by(s, key, key.name)? == .Never
-    Plan { table, key: column_name(key)?, key_type: key.ty, makes_key, updated, columns, relations }
+    Plan { table, was, uniques: std.text.join(uniques, ";"), indexes: std.text.join(indexes, ";"), key: column_name(key)?, key_type: key.ty, makes_key, updated, columns, relations }
 }
 
 /// Deriver behind [[Entity]].
@@ -190,6 +246,7 @@ pub fn derive_entity(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
         plain_fn(short, "r", relations_ty, quote { $relations_def { ..$(relations.handle_inits) } }),
         plain_fn(short, "query", query_ty, quote { $new_query::<$me>() }),
         .Impl { trait_def: s.trait_def, self_type: me, fns: [
+            body("table", table_expr(s, mut b, plan)?),
             body("table_name", quote { $(plan.table) }),
             body("key_name", quote { $(plan.key) }),
             body("column_names", quote { [..$(columns.names)] }),
@@ -279,6 +336,18 @@ priv fn body(name: str, expr: std.meta.Expr) -> std.meta.ImplFn { std.meta.ImplF
 
 priv fn plain_fn(owner: str, name: str, returns: std.meta.Ty, expr: std.meta.Expr) -> std.meta.Item {
     .Fn { name: "${owner}.$name", params: [], return_type: returns, needs: [], overflow: .Default, body: expr }
+}
+
+priv fn table_expr(s: std.meta.Schema, mut b: std.meta.Builder, plan: Plan) -> std.meta.Expr fails { std.meta.Refused } {
+    let table = std.meta.declared_use(s, "aorta.orm.internal.table")?
+    let column = std.meta.declared_use(s, "aorta.orm.internal.table_column")?
+    let said = std.meta.declared_use(s, "aorta.orm.TableColumn")?
+    let link = std.meta.declared_use(s, "aorta.orm.internal.link")?
+    let columns: Vec<std.meta.Expr> = []
+    for c in plan.columns { columns.push(quote { $column::<$(c.whole)>($(plan.table), $said { name: $(c.name), was: $(c.was), sql_type: $(c.sql_type), choices: [], nullable: false, default: $(c.default), special: false }) }) }
+    let links: Vec<std.meta.Expr> = []
+    for r in plan.relations { if r.here { links.push(quote { $link::<$(r.other)>($(r.mine), $(r.on_delete), $(r.on_update)) }) } }
+    quote { $table($(plan.table), $(plan.was), $(plan.key), [..$columns], $(plan.uniques), $(plan.indexes), [..$links]) }
 }
 
 priv struct ColumnParts {

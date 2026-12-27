@@ -30,3 +30,38 @@ pub fn revert(migrations: Vec<Migration>) -> Option<str> needs { sql.Db } fails 
     sql.exec_script("${newest.down}\n;\nDELETE FROM schema_migrations WHERE version = $last")?
     .Some(newest.name.clone())
 }
+
+/// The name of the file this migration belongs in: `0004_add_price.blood`.
+pub fn Migration.file_name(m: Migration) -> str {
+    let number = "${m.version}"
+    while number.len() < 4 { number = "0$number" }
+    "${number}_${m.name}.blood"
+}
+
+/// The text of that file: a function in the namespace `space`, named like the migration, that answers a
+/// `type_name`, which has the fields of a [[Migration]].
+pub fn Migration.source(m: Migration, space: str, type_name: str) -> str {
+    let text = """
+        namespace $space
+
+        priv fn ${m.name}() -> $type_name {
+            $type_name {
+                version: ${m.version}
+                name: "${m.name}"
+                up: \"""
+        ${in_a_literal(m.up)}
+                    \"""
+                down: \"""
+        ${in_a_literal(m.down)}
+                    \"""
+            }
+        }
+        """
+    "$text\n"
+}
+
+/// `text` as the lines between two `"""`.
+priv fn in_a_literal(text: str) -> str {
+    let safe = text.replace("\\", "\\\\").replace("$$", "$$$$").replace("\"\"\"", "\\\"\\\"\\\"")
+    std.text.join([if l == "" { "" } else { "            $l" } for l in safe.split("\n")], "\n")
+}

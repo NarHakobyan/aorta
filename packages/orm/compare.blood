@@ -1,0 +1,360 @@
+/// Finding out how a database differs from what the entities say, and writing the migration for it.
+namespace aorta.orm
+
+/// Why nothing can be compared.
+@derive(Eq, Show)
+pub enum CompareError {
+    /// This migration hasn't run on the database.
+    Waiting { version: i64 },
+    /// The database has run this one, but it isn't in the list.
+    Unknown { version: i64 },
+    /// This one was changed after it ran.
+    Edited { version: i64 },
+    /// PostgreSQL can't do what the entities say, such as a default it doesn't understand.
+    Refused { statement: str },
+}
+
+/// How a database differs from the entities.
+pub struct Comparison {
+    /// The statements that make the database match, in order. Empty when it does.
+    pub up: Vec<str>,
+    /// The statements that take that back.
+    pub down: Vec<str>,
+    /// What `up` could lose, or could fail on.
+    pub warnings: Vec<str>,
+    /// What the database has that no entity describes. `up` doesn't touch it.
+    pub left_alone: Vec<str>,
+    priv next: i64,
+}
+
+pub fn Comparison.is_empty(c: Comparison) -> bool { c.up.is_empty() }
+
+/// The next migration, with the warnings as comments.
+pub fn Comparison.migration(c: Comparison, name: str) -> Migration {
+    let notes = std.text.join(["-- $w\n" for w in c.warnings], "")
+    Migration { version: c.next, name: name.clone(), up: "$notes${script(c.up)}", down: script(c.down) }
+}
+
+priv fn script(statements: Vec<str>) -> str { std.text.join(["$s;" for s in statements], "\n") }
+
+// Exists only inside a transaction that is always rolled back.
+priv const WORKSHOP: str = "aorta_orm_wanted"
+
+/// Compares the database's current schema with `entities`, which are all of the application's:
+/// `[User.table(), Post.table()]`. `migrations` are all of its migrations, and have to have run.
+///
+/// It never guesses that something was renamed: mark a new name with `was`. The database user needs
+/// the right to create a schema, because PostgreSQL itself is asked what the entities mean.
+pub fn compare(entities: Vec<Table>, migrations: Vec<Migration>) -> Comparison needs { sql.Db } fails { sql.Error, CompareError } {
+    check_step(migrations)?
+    let schema = sql"SELECT current_schema()::text".scalar<str>()?
+    let there = tables_in(schema)?
+    let wanted = as_the_database_says(entities)?
+    let renames = renames_in(entities, there)
+    let ours: Vec<Table> = []
+    let left_alone: Vec<str> = []
+    for t in there {
+        if entities.any({ e => e.name == t.name }) || renames.tables.any({ r => r.0 == t.name }) { ours.push(t.clone()) } else if t.name != "schema_migrations" { left_alone.push("the table ${t.name}, which no entity describes") }
+    }
+    left_alone.append_move(move others_in(schema, [t.name.clone() for t in ours])?)
+    let up = changes(ours, wanted, renames, false)
+    let down = changes(wanted, ours, renames.reversed(), true)
+    let next: i64 = 1
+    for m in migrations { if m.version >= next { next = m.version + 1 } }
+    Comparison { up: up.statements.clone(), down: down.statements.clone(), warnings: up.warnings.clone(), left_alone, next }
+}
+
+@derive(sql.Row)
+priv struct Ran { version: i64, checksum: str }
+
+priv fn check_step(migrations: Vec<Migration>) needs { sql.Db } fails { sql.Error, CompareError } {
+    let ran = if applied()?.is_empty() { [] } else { sql"SELECT version, checksum FROM schema_migrations ORDER BY version".query_as<Ran>()? }
+    for m in migrations {
+        let .Some(r) = ran.find({ r => r.version == m.version }) else { fail CompareError.Waiting { version: m.version } }
+        if r.checksum != sql.Migration.checksum(m.up) { fail CompareError.Edited { version: m.version } }
+    }
+    for r in ran { if !migrations.any({ m => m.version == r.version }) { fail CompareError.Unknown { version: r.version } } }
+}
+
+/// `entities` the way PostgreSQL spells them, with the names it gives their rules.
+priv fn as_the_database_says(entities: Vec<Table>) -> Vec<Table> needs { sql.Db } fails { sql.Error, CompareError } {
+    let out: Vec<Table> = []
+    let done = false
+    let refused: Option<str> = .None
+    let rolled_back = try sql.tx_write({ mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let _ = sql.unsafe_raw("CREATE SCHEMA $WORKSHOP").exec()?
+            // Types and functions of the real schema can still be found, after the new ones.
+            let _ = sql"SELECT set_config('search_path', $WORKSHOP || ', ' || current_setting('search_path'), true)".scalar<str>()?
+            for statement in changes([], entities, Renames { tables: [], columns: [] }, false).statements {
+                let _ = sql.unsafe_raw(statement).exec() catch {
+                    e => {
+                        // The database going away is no fault of the statement.
+                        if e != sql.Error.Connection && e != sql.Error.Timeout && e != sql.Error.Busy { refused = .Some(statement.clone()) }
+                        fail e
+                    }
+                }
+            }
+            out = tables_in(WORKSHOP)?
+            done = true
+            fail sql.Error.Usage
+        }
+    })
+    if refused is .Some(statement) { fail CompareError.Refused { statement } }
+    if !done && rolled_back is .Err(e) { fail e }
+    out
+}
+
+/// What has another name now. A column's table has its new name here.
+priv struct Renames { tables: Vec<(str, str)>, columns: Vec<(str, str, str)> }
+
+priv fn renames_in(entities: Vec<Table>, there: Vec<Table>) -> Renames {
+    let out = Renames { tables: [], columns: [] }
+    for e in entities {
+        let moved = e.was != "" && place_of(there, e.name) is .None && place_of(there, e.was) is .Some(_) && !entities.any({ other => other.name == e.was })
+        if moved { out.tables.push((e.was.clone(), e.name.clone())) }
+        let .Some(i) = place_of(there, if moved { e.was } else { e.name }) else { continue }
+        for c in e.columns {
+            if c.was != "" && there[i].column(c.was) is .Some(_) && there[i].column(c.name) is .None && !e.columns.any({ other => other.name == c.was }) { out.columns.push((e.name.clone(), c.was.clone(), c.name.clone())) }
+        }
+    }
+    out
+}
+
+/// The renames that take these back.
+priv fn Renames.reversed(r: Renames) -> Renames {
+    let columns: Vec<(str, str, str)> = []
+    for (table, from, to) in r.columns {
+        let before = match r.tables.find({ t => t.1 == table }) { .Some(t) => t.0.clone(), .None => table.clone() }
+        columns.push((before, to.clone(), from.clone()))
+    }
+    Renames { tables: [(t.1.clone(), t.0.clone()) for t in r.tables], columns }
+}
+
+priv struct Written { statements: Vec<str>, warnings: Vec<str> }
+
+priv fn Written.alter(mut w: Written, table: str, what: str) { w.statements.push("ALTER TABLE ${quoted_name(table)} $what") }
+
+/// The statements that turn the tables `from` into `to`.
+///
+/// Rules go first and come last, so that what they're about can change in between. Everything is
+/// created before it's used, and dropped after. With `undoing`, a required column whose values are gone
+/// still comes back.
+priv fn changes(from: Vec<Table>, to: Vec<Table>, renames: Renames, undoing: bool) -> Written {
+    let w = Written { statements: [], warnings: [] }
+    let have = renamed(from, renames, mut w)
+    rename_enums(mut have, to, mut w)
+    drop_rules(have, to, mut w)
+    for t in have {
+        let .Some(n) = named(to, t.name) else { continue }
+        for c in t.columns { if n.column(c.name) is .None { drop_column(t, n, c, mut w) } }
+    }
+    let types_there = enums_of(have)
+    let types_wanted = enums_of(to)
+    for e in types_wanted { if !types_there.any({ o => o.0 == e.0 }) { w.statements.push(create_enum(e.0, e.1)) } }
+    for t in have {
+        let .Some(n) = named(to, t.name) else { continue }
+        for c in t.columns { if n.column(c.name) is .Some(wanted) { alter_column(t.name, c, wanted, mut w) } }
+    }
+    for e in types_wanted { if types_there.find({ o => o.0 == e.0 }) is .Some(o) { if o.1 != e.1 { change_enum(have, to, e.0, o.1, e.1, mut w) } } }
+    for n in to { if named(have, n.name) is .None { w.statements.push(create_table(n)) } }
+    for t in have {
+        let .Some(n) = named(to, t.name) else { continue }
+        for c in n.columns {
+            if t.column(c.name) is .Some(_) { continue }
+            let bare = !c.nullable && c.default == "" && !c.special
+            if undoing && bare {
+                w.alter(t.name, "ADD COLUMN ${definition(TableColumn { nullable: true, ..c.clone() })}")
+                w.statements.push("-- The values that ${t.name}.${c.name} had are gone, so it's only required again if there are no rows.\n${required_if_empty(t.name, c.name)}")
+                continue
+            }
+            w.alter(t.name, "ADD COLUMN ${definition(c)}")
+            if bare { w.warnings.push("Adding ${t.name}.${c.name} fails if ${t.name} has rows. Give it a default, or let it be NULL.") }
+        }
+    }
+    for t in have { if named(to, t.name) is .None { w.statements.push("DROP TABLE ${quoted_name(t.name)}") } }
+    for e in types_there { if !types_wanted.any({ o => o.0 == e.0 }) { w.statements.push("DROP TYPE ${e.0}") } }
+    add_rules(have, to, mut w)
+    w
+}
+
+priv fn named(tables: Vec<Table>, name: str) -> Option<Table> { tables.find({ t => t.name == name }) }
+
+priv fn Table.column(t: Table, name: str) -> Option<TableColumn> { t.columns.find({ c => c.name == name }) }
+
+/// `from` after the statements that rename tables and columns.
+priv fn renamed(from: Vec<Table>, renames: Renames, mut w: Written) -> Vec<Table> {
+    let out = from.clone()
+    for (old, new) in renames.tables {
+        w.alter(old, "RENAME TO ${quoted_name(new)}")
+        for t in mut out {
+            if t.name == old { t.name = new.clone() }
+            for l in mut t.links { if l.table == old { l.table = new.clone() } }
+        }
+    }
+    for (table, old, new) in renames.columns {
+        w.alter(table, "RENAME COLUMN ${quoted_name(old)} TO ${quoted_name(new)}")
+        for t in mut out {
+            for l in mut t.links { if l.table == table { l.keys = with_name(l.keys, old, new) } }
+            if t.name != table { continue }
+            for c in mut t.columns { if c.name == old { c.name = new.clone() } }
+            t.key.columns = with_name(t.key.columns, old, new)
+            for r in mut t.uniques { r.columns = with_name(r.columns, old, new) }
+            for r in mut t.indexes { r.columns = with_name(r.columns, old, new) }
+            for l in mut t.links { l.columns = with_name(l.columns, old, new) }
+        }
+    }
+    out
+}
+
+priv fn with_name(names: Vec<str>, old: str, new: str) -> Vec<str> { [if n == old { new.clone() } else { n.clone() } for n in names] }
+
+/// Every enum type that `tables` use, with its values.
+priv fn enums_of(tables: Vec<Table>) -> Vec<(str, Vec<str>)> {
+    let out: Vec<(str, Vec<str>)> = []
+    for t in tables { for c in t.columns { if !c.choices.is_empty() && !out.any({ e => e.0 == c.sql_type }) { out.push((c.sql_type.clone(), c.choices.clone())) } } }
+    out
+}
+
+/// A type is named after its column, so it's renamed along with it.
+priv fn rename_enums(mut have: Vec<Table>, to: Vec<Table>, mut w: Written) {
+    let wanted = enums_of(to)
+    for n in to {
+        for c in n.columns {
+            if c.choices.is_empty() { continue }
+            let there = enums_of(have)
+            let .Some(t) = named(have, n.name) else { continue }
+            let .Some(old) = t.column(c.name) else { continue }
+            if old.choices.is_empty() || old.sql_type == c.sql_type { continue }
+            if there.any({ e => e.0 == c.sql_type }) || wanted.any({ e => e.0 == old.sql_type }) { continue }
+            w.statements.push("ALTER TYPE ${old.sql_type} RENAME TO ${c.sql_type}")
+            for other in mut have {
+                for o in mut other.columns {
+                    if o.sql_type == old.sql_type {
+                        o.sql_type = c.sql_type.clone()
+                        o.default = o.default.replace("::${old.sql_type}", "::${c.sql_type}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn create_enum(name: str, choices: Vec<str>) -> str { "CREATE TYPE $name AS ENUM (${std.text.join([text_literal(c) for c in choices], ", ")})" }
+
+priv fn text_literal(text: str) -> str { "'${text.replace("'", "''")}'" }
+
+/// PostgreSQL can add a value to a type but not take one away, so the type is made again.
+priv fn change_enum(have: Vec<Table>, to: Vec<Table>, name: str, before: Vec<str>, after: Vec<str>, mut w: Written) {
+    let old = quoted_name("old_${name.replace("\"", "")}")
+    w.statements.push("ALTER TYPE $name RENAME TO $old")
+    w.statements.push(create_enum(name, after))
+    let gone = [c.clone() for c in before if !after.contains(c)]
+    for t in have {
+        let .Some(n) = named(to, t.name) else { continue }
+        for c in t.columns {
+            if c.sql_type != name { continue }
+            let .Some(wanted) = n.column(c.name) else { continue }
+            let column = quoted_name(c.name)
+            if c.default != "" { w.alter(t.name, "ALTER COLUMN $column DROP DEFAULT") }
+            w.alter(t.name, "ALTER COLUMN $column TYPE $name USING $column::text::$name")
+            if wanted.default != "" { w.alter(t.name, "ALTER COLUMN $column SET DEFAULT ${wanted.default}") }
+            if !gone.is_empty() { w.warnings.push("This fails if ${t.name}.${c.name} is still ${std.text.join(gone, " or ")} in any row.") }
+        }
+    }
+    w.statements.push("DROP TYPE $old")
+}
+
+priv fn drop_column(t: Table, n: Table, c: TableColumn, mut w: Written) {
+    w.alter(t.name, "DROP COLUMN ${quoted_name(c.name)}")
+    let note = "This deletes the values in ${t.name}.${c.name}."
+    // The likeliest mistake: a new name that wasn't marked.
+    if n.columns.find({ o => t.column(o.name) is .None && o.sql_type == c.sql_type }) is .Some(o) { note.push(" If ${o.name} is its new name, mark that field with `was: \"${c.name}\"` and compare again.") }
+    w.warnings.push(note)
+}
+
+/// Changes a column that stays. When only the values of its enum type change, [[change_enum]] does the rest.
+priv fn alter_column(table: str, c: TableColumn, wanted: TableColumn, mut w: Written) {
+    let column = quoted_name(c.name)
+    let new_choices = c.sql_type == wanted.sql_type && c.choices != wanted.choices
+    if c.sql_type != wanted.sql_type {
+        if c.default != "" { w.alter(table, "ALTER COLUMN $column DROP DEFAULT") }
+        let through = if c.choices.is_empty() && wanted.choices.is_empty() { "" } else { "::text" }
+        w.alter(table, "ALTER COLUMN $column TYPE ${wanted.sql_type} USING $column${through}::${wanted.sql_type}")
+        if wanted.default != "" { w.alter(table, "ALTER COLUMN $column SET DEFAULT ${wanted.default}") }
+        w.warnings.push("The values of ${table}.${c.name} change from ${c.sql_type} to ${wanted.sql_type}. Those that don't fit are cut short or refused.")
+    } else if c.default != wanted.default && !new_choices && !c.special && !wanted.special {
+        w.alter(table, if wanted.default == "" { "ALTER COLUMN $column DROP DEFAULT" } else { "ALTER COLUMN $column SET DEFAULT ${wanted.default}" })
+    }
+    if c.nullable && !wanted.nullable {
+        w.alter(table, "ALTER COLUMN $column SET NOT NULL")
+        w.warnings.push("This fails if ${table}.${c.name} is NULL in any row.")
+    }
+    if !c.nullable && wanted.nullable { w.alter(table, "ALTER COLUMN $column DROP NOT NULL") }
+}
+
+priv fn required_if_empty(table: str, column: str) -> str {
+    let name = quoted_name(table)
+    "DO $$$$ BEGIN IF NOT EXISTS (SELECT FROM $name) THEN ALTER TABLE $name ALTER COLUMN ${quoted_name(column)} SET NOT NULL; END IF; END $$$$"
+}
+
+priv fn definition(c: TableColumn) -> str { "${quoted_name(c.name)} ${c.sql_type}${if c.nullable { "" } else { " NOT NULL" }}${if c.default == "" { "" } else { " DEFAULT ${c.default}" }}" }
+
+priv fn create_table(t: Table) -> str {
+    let lines: Vec<str> = ["    ${definition(c)}" for c in t.columns]
+    lines.push("    PRIMARY KEY (${quoted_names(t.key.columns)})")
+    for r in t.uniques { lines.push("    UNIQUE (${quoted_names(r.columns)})") }
+    "CREATE TABLE ${quoted_name(t.name)} (\n${std.text.join(lines, ",\n")}\n)"
+}
+
+priv fn Rule.is_like(r: Rule, o: Rule) -> bool { r.columns == o.columns }
+
+priv fn Link.is_like(l: Link, o: Link) -> bool { l.columns == o.columns && l.table == o.table && l.keys == o.keys && l.on_delete == o.on_delete && l.on_update == o.on_update }
+
+priv fn drop_rules(have: Vec<Table>, to: Vec<Table>, mut w: Written) {
+    for t in have {
+        let wanted = named(to, t.name)
+        for l in t.links {
+            let goes = match wanted {
+                .Some(n) => !n.links.any({ o => l.is_like(o) })
+                // A dropped table takes its foreign keys along, but two of them can hold each other up.
+                .None => l.table != t.name && named(to, l.table) is .None
+            }
+            if goes { w.alter(t.name, "DROP CONSTRAINT ${quoted_name(l.name)}") }
+        }
+        let .Some(n) = wanted else { continue }
+        for r in t.uniques {
+            if n.uniques.any({ o => r.is_like(o) }) { continue }
+            if r.as_index { w.statements.push("DROP INDEX ${quoted_name(r.name)}") } else { w.alter(t.name, "DROP CONSTRAINT ${quoted_name(r.name)}") }
+        }
+        for r in t.indexes { if !n.indexes.any({ o => r.is_like(o) }) { w.statements.push("DROP INDEX ${quoted_name(r.name)}") } }
+        if !t.key.is_like(n.key) && !t.key.columns.is_empty() { w.alter(t.name, "DROP CONSTRAINT ${quoted_name(t.key.name)}") }
+    }
+}
+
+priv fn called(name: str) -> str { if name == "" { "" } else { "CONSTRAINT ${quoted_name(name)} " } }
+
+priv fn add_rules(have: Vec<Table>, to: Vec<Table>, mut w: Written) {
+    for n in to {
+        let there = named(have, n.name)
+        if there is .Some(t) {
+            if !t.key.is_like(n.key) && !n.key.columns.is_empty() { w.alter(n.name, "ADD ${called(n.key.name)}PRIMARY KEY (${quoted_names(n.key.columns)})") }
+            for r in n.uniques {
+                if t.uniques.any({ o => r.is_like(o) }) { continue }
+                if r.as_index { w.statements.push("CREATE UNIQUE INDEX ${quoted_name(r.name)} ON ${quoted_name(n.name)} (${quoted_names(r.columns)})") } else { w.alter(n.name, "ADD ${called(r.name)}UNIQUE (${quoted_names(r.columns)})") }
+            }
+        }
+        for r in n.indexes {
+            if there is .Some(t) { if t.indexes.any({ o => r.is_like(o) }) { continue } }
+            w.statements.push("CREATE INDEX ${if r.name == "" { "" } else { "${quoted_name(r.name)} " }}ON ${quoted_name(n.name)} (${quoted_names(r.columns)})")
+        }
+    }
+    for n in to {
+        for l in n.links {
+            if named(have, n.name) is .Some(t) { if t.links.any({ o => l.is_like(o) }) { continue } }
+            let deleting = if l.on_delete == "NO ACTION" { "" } else { " ON DELETE ${l.on_delete}" }
+            let updating = if l.on_update == "NO ACTION" { "" } else { " ON UPDATE ${l.on_update}" }
+            w.alter(n.name, "ADD ${called(l.name)}FOREIGN KEY (${quoted_names(l.columns)}) REFERENCES ${quoted_name(l.table)} (${quoted_names(l.keys)})$deleting$updating")
+        }
+    }
+}

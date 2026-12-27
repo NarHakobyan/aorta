@@ -1,0 +1,357 @@
+namespace aorta.orm
+
+fn tables() -> Vec<Table> { [User.table(), Settings.table(), Post.table(), Text.table(), Folder.table()] }
+
+/// The migration that makes the database match `wanted`, after `before`.
+priv fn next(before: Vec<Migration>, wanted: Vec<Table>, name: str) -> Migration needs { sql.Db } fails { sql.Error, CompareError } { compare(wanted, before)?.migration(name) }
+
+test "tables written by hand match the entities that describe them" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            let found = compare(tables(), [])?
+            assert found.up == []
+            assert found.down == []
+            assert found.is_empty()
+            assert found.warnings.is_empty() && found.left_alone.is_empty()
+        }
+    }
+}
+
+test "comparing leaves nothing behind" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+        provide { sql.pg.Pooled(db.pool) } {
+            let found = compare(tables(), [])?
+            assert !found.is_empty()
+            assert sql"SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'aorta%'".scalar<i64>()? == 0
+            assert sql"SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema()".scalar<i64>()? == 0
+            assert sql"SELECT current_schema()::text".scalar<str>()? == db.schema
+        }
+    }
+}
+
+/// The tables with their columns by name, because a column that comes back is the last one.
+priv fn shape(schema: str) -> Vec<Table> needs { sql.Db } fails { sql.Error } {
+    let out = tables_in(schema)?
+    for t in mut out { t.columns.sort_by({ (a: TableColumn, b: TableColumn) -> Ordering => a.name.cmp(b.name) }) }
+    out
+}
+
+/// One way to change the tables.
+priv struct Step {
+    what: str,
+    change: fn(mut Vec<Table>) -> (),
+    /// Whether it drops a required column, whose values no undo can bring back.
+    loses: bool = false,
+}
+
+priv fn at(tables: Vec<Table>, table: str) -> u64 { for i in 0..tables.len() { if tables[i].name == table { return i } } else { 0 } }
+
+priv fn col(tables: Vec<Table>, table: str, column: str) -> u64 { for i in 0..tables[at(tables, table)].columns.len() { if tables[at(tables, table)].columns[i].name == column { return i } } else { 0 } }
+
+priv fn edit_column(mut all: Vec<Table>, table: str, column: str, f: (mut TableColumn) -> () from { f }) {
+    let t = at(all, table)
+    let c = col(all, table, column)
+    f(mut all[t].columns[c])
+}
+
+priv fn plain(name: str, sql_type: str) -> TableColumn { TableColumn { name: name.clone(), sql_type: sql_type.clone(), nullable: true } }
+
+/// Renames a column everywhere in the description, as an entity would.
+priv fn rename_column(mut all: Vec<Table>, table: str, from: str, to: str) {
+    let t = at(all, table)
+    edit_column(mut all, table, from, { mut c => {
+        c.name = to.clone()
+        c.was = from.clone()
+    } })
+    for rule in mut all[t].uniques { for i in 0..rule.columns.len() { if rule.columns[i] == from { rule.columns[i] = to.clone() } } }
+    for rule in mut all[t].indexes { for i in 0..rule.columns.len() { if rule.columns[i] == from { rule.columns[i] = to.clone() } } }
+    for link in mut all[t].links { for i in 0..link.columns.len() { if link.columns[i] == from { link.columns[i] = to.clone() } } }
+}
+
+priv fn steps() -> Vec<Step> {
+    [
+        Step { what: "a new column that allows NULL", change: { mut all => all[2].columns.push(plain("note", "text")) } }
+        Step { what: "a new column with a default", change: { mut all => all[2].columns.push(TableColumn { name: "draft", sql_type: "boolean", default: "false" }) } }
+        Step { what: "a new enum column", change: { mut all => all[2].columns.push(TableColumn { name: "state", sql_type: "\"posts_state_enum\"", choices: ["new", "it's old"], default: "'it''s old'" }) } }
+        Step { what: "a dropped column", loses: true, change: { mut all => {
+            all[2].columns.truncate(3)
+            all[2].indexes = []
+        } } }
+        Step { what: "a renamed column that rules use", change: { mut all => rename_column(mut all, "posts", "user_id", "writer_id") } }
+        Step { what: "a renamed enum column", change: { mut all => {
+            rename_column(mut all, "users", "role", "duty")
+            edit_column(mut all, "users", "duty", { mut c => c.sql_type = "\"users_duty_enum\"" })
+        } } }
+        Step { what: "a renamed table that others refer to", change: { mut all => {
+            all[0].name = "people"
+            all[0].was = "users"
+            edit_column(mut all, "people", "role", { mut c => c.sql_type = "\"people_role_enum\"" })
+            all[1].links[0].table = "people"
+            all[2].links[0].table = "people"
+        } } }
+        Step { what: "another type", change: { mut all => edit_column(mut all, "posts", "views", { mut c => c.sql_type = "integer" }) } }
+        Step { what: "another type with a default", change: { mut all => edit_column(mut all, "posts", "slug", { mut c => {
+            c.sql_type = "varchar(80)"
+            c.default = "'untitled'"
+        } }) } }
+        Step { what: "a column that allows NULL now", change: { mut all => edit_column(mut all, "posts", "slug", { mut c => c.nullable = true }) } }
+        Step { what: "another default", change: { mut all => edit_column(mut all, "users", "role", { mut c => c.default = "'ADMIN'" }) } }
+        Step { what: "no default", change: { mut all => edit_column(mut all, "users", "role", { mut c => c.default = "" }) } }
+        Step { what: "a new choice in the middle", change: { mut all => edit_column(mut all, "users", "role", { mut c => c.choices = ["USER", "EDITOR", "ADMIN"] }) } }
+        Step { what: "text instead of an enum", change: { mut all => edit_column(mut all, "users", "role", { mut c => {
+            c.choices = []
+            c.sql_type = "text"
+        } }) } }
+        Step { what: "an enum instead of text", change: { mut all => edit_column(mut all, "post_texts", "language", { mut c => {
+            c.choices = ["en_US", "ru_RU"]
+            c.sql_type = "\"post_texts_language_enum\""
+        } }) } }
+        Step { what: "a new unique rule", change: { mut all => all[3].uniques.push(Rule { columns: ["post_id", "language"] }) } }
+        Step { what: "no unique rule", change: { mut all => all[2].uniques = [] } }
+        Step { what: "another primary key", change: { mut all => all[3].key = Rule { columns: ["title"] } } }
+        Step { what: "a new index", change: { mut all => all[3].indexes.push(Rule { columns: ["language", "title"] }) } }
+        Step { what: "no index", change: { mut all => all[2].indexes = [] } }
+        Step { what: "a new foreign key", change: { mut all => {
+            all[4].columns.push(plain("owner_id", "uuid"))
+            all[4].links.push(Link { columns: ["owner_id"], table: "users", keys: ["id"], on_delete: "SET NULL" })
+        } } }
+        Step { what: "no foreign key", change: { mut all => all[4].links = [] } }
+        Step { what: "a foreign key that acts differently", change: { mut all => {
+            all[2].links[0].on_delete = "RESTRICT"
+            all[2].links[0].on_update = "NO ACTION"
+        } } }
+        Step { what: "new tables that refer to each other", change: { mut all => {
+            all.push(Table { name: "teams", columns: [TableColumn { name: "id", sql_type: "uuid" }, plain("lead_id", "uuid")], key: Rule { columns: ["id"] }, links: [Link { columns: ["lead_id"], table: "members", keys: ["id"] }] })
+            all.push(Table { name: "members", columns: [TableColumn { name: "id", sql_type: "uuid" }, plain("team_id", "uuid"), TableColumn { name: "rank", sql_type: "\"members_rank_enum\"", choices: ["a"] }], key: Rule { columns: ["id"] }, links: [Link { columns: ["team_id"], table: "teams", keys: ["id"] }] })
+        } } }
+        Step { what: "a new table whose mark names one that stays", change: { mut all => all.push(Table { name: "archive", was: "posts", columns: [TableColumn { name: "id", sql_type: "uuid" }], key: Rule { columns: ["id"] } }) } }
+        Step { what: "several changes at once", loses: true, change: { mut all => {
+            all[0].name = "people"
+            all[0].was = "users"
+            edit_column(mut all, "people", "role", { mut c => {
+                c.sql_type = "\"people_role_enum\""
+                c.choices = ["USER", "ADMIN", "OWNER"]
+                c.default = "'OWNER'"
+            } })
+            all[1].links[0].table = "people"
+            all[2].links[0].table = "people"
+            rename_column(mut all, "posts", "user_id", "person_id")
+            edit_column(mut all, "posts", "person_id", { mut c => c.nullable = true })
+            all[2].columns.push(TableColumn { name: "state", sql_type: "\"posts_state_enum\"", choices: ["new"], default: "'new'" })
+            all[2].indexes.push(Rule { columns: ["person_id", "state"] })
+            all[1].columns.truncate(2)
+        } } }
+    ]
+}
+
+test "every kind of change can be generated, run, undone and run again" {
+    provide { std.sys.Host } {
+        for with_rows in [false, true] {
+            for step in steps() {
+                let db = TestDatabase.open()?
+                defer db.close()?
+                provide { sql.pg.Pooled(db.pool) } {
+                    let first = next([], tables(), "first")?
+                    assert migrate([first.clone()])? == 1
+                    let same = compare(tables(), [first.clone()])?
+                    assert same.is_empty() && same.left_alone.is_empty()
+                    if with_rows { sql.exec_script(ROWS)? }
+                    let before = shape(db.schema)?
+                    let wanted = tables()
+                    let change = step.change
+                    change(mut wanted)
+                    let second = next([first.clone()], wanted, "second")?
+                    let all: Vec<Migration> = [first.clone(), second.clone()]
+                    let ran = try migrate(all)
+                    if !(ran is .Ok(1)) { let _ = dbg((step.what.clone(), with_rows, second.up.clone())) }
+                    assert ran is .Ok(1)
+                    let left = compare(wanted, all)?
+                    if !left.is_empty() { let _ = dbg((step.what.clone(), left.up.clone())) }
+                    assert left.is_empty()
+                    let after = shape(db.schema)?
+                    assert after != before
+                    let undone = try revert(all)
+                    if undone is .Err(_) { let _ = dbg((step.what.clone(), with_rows, second.down.clone())) }
+                    assert undone is .Ok(.Some("second"))
+                    let again = shape(db.schema)?
+                    if step.loses && with_rows {
+                        assert again != before
+                        for t in mut again { for c in mut t.columns { c.nullable = false } }
+                        for t in mut before { for c in mut t.columns { c.nullable = false } }
+                    }
+                    if again != before { let _ = dbg((step.what.clone(), with_rows, second.down.clone())) }
+                    assert again == before
+                    assert migrate(all)? == 1
+                    assert shape(db.schema)? == after
+                }
+            }
+        }
+    }
+}
+
+test "a marked rename keeps the values, and an unmarked one says what it loses" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+        provide { sql.pg.Pooled(db.pool) } {
+            let first = next([], tables(), "first")?
+            let _ = migrate([first.clone()])?
+            sql.exec_script(ROWS)?
+            let wanted = tables()
+            rename_column(mut wanted, "posts", "views", "reads")
+            let marked = compare(wanted, [first.clone()])?
+            assert marked.up == ["ALTER TABLE \"posts\" RENAME COLUMN \"views\" TO \"reads\""]
+            assert marked.down == ["ALTER TABLE \"posts\" RENAME COLUMN \"reads\" TO \"views\""]
+            assert marked.warnings.is_empty()
+            edit_column(mut wanted, "posts", "reads", { mut c => c.was = "" })
+            let unmarked = compare(wanted, [first.clone()])?
+            assert unmarked.up.contains("ALTER TABLE \"posts\" DROP COLUMN \"views\"")
+            assert unmarked.warnings.any({ w => w.contains("deletes the values in posts.views") && w.contains("was: \"views\"") })
+            // An enum type follows its column, and its default needs no change.
+            let duty = tables()
+            rename_column(mut duty, "users", "role", "duty")
+            edit_column(mut duty, "users", "duty", { mut c => c.sql_type = "\"users_duty_enum\"" })
+            assert compare(duty, [first.clone()])?.up == ["ALTER TABLE \"users\" RENAME COLUMN \"role\" TO \"duty\"", "ALTER TYPE users_role_enum RENAME TO users_duty_enum"]
+            let _ = migrate([first.clone(), marked.migration("rename")])?
+            assert sql"SELECT sum(reads)::bigint FROM posts".scalar<i64>()? == 21
+            // The mark can stay: there's nothing left to rename.
+            edit_column(mut wanted, "posts", "reads", { mut c => c.was = "views" })
+            assert compare(wanted, [first.clone(), marked.migration("rename")])?.is_empty()
+        }
+    }
+}
+
+test "what can fail or lose something is said" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+        provide { sql.pg.Pooled(db.pool) } {
+            let first = next([], tables(), "first")?
+            let _ = migrate([first.clone()])?
+            let wanted = tables()
+            wanted[2].columns.push(TableColumn { name: "body", sql_type: "text" })
+            edit_column(mut wanted, "posts", "slug", { mut c => c.sql_type = "varchar(3)" })
+            edit_column(mut wanted, "folders", "parent_id", { mut c => c.nullable = false })
+            edit_column(mut wanted, "users", "role", { mut c => c.choices = ["USER"] })
+            let warnings = compare(wanted, [first.clone()])?.warnings
+            assert warnings.len() == 4
+            assert warnings.any({ w => w.contains("posts.body") && w.contains("default") })
+            assert warnings.any({ w => w.contains("posts.slug") && w.contains("cut short") })
+            assert warnings.any({ w => w.contains("folders.parent_id") && w.contains("NULL") })
+            assert warnings.any({ w => w.contains("users.role") && w.contains("ADMIN") })
+        }
+    }
+}
+
+test "what no entity can describe is left alone and listed" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script("""
+                CREATE TABLE forgotten (id bigint PRIMARY KEY);
+                CREATE VIEW popular AS SELECT slug FROM posts WHERE views > 6;
+                CREATE INDEX posts_slug_lower ON posts (lower(slug));
+                CREATE INDEX posts_unseen ON posts (views) WHERE views = 0;
+                CREATE INDEX posts_views_down ON posts (views DESC);
+                ALTER TABLE posts ADD CONSTRAINT posts_views_positive CHECK (views >= 0);
+                CREATE FUNCTION nothing() RETURNS trigger LANGUAGE plpgsql AS $$$$ BEGIN RETURN NEW; END $$$$;
+                CREATE TRIGGER posts_nothing BEFORE INSERT ON posts FOR EACH ROW EXECUTE FUNCTION nothing();
+                """)?
+            let found = compare(tables(), [])?
+            assert found.up == []
+            for name in ["forgotten", "popular", "posts_slug_lower", "posts_unseen", "posts_views_down", "posts_views_positive", "posts_nothing"] {
+                assert found.left_alone.any({ l => l.contains(name) })
+            }
+            assert found.left_alone.len() == 7
+        }
+    }
+}
+
+test "a rule counts whatever its name is" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script("""
+                ALTER TABLE posts RENAME CONSTRAINT posts_user_id_fkey TO "FK_c4f9a7bd77b489e711277ee5986";
+                ALTER TABLE users DROP CONSTRAINT users_email_key;
+                CREATE UNIQUE INDEX "IDX_email" ON users (email);
+                """)?
+            assert compare(tables(), [])?.is_empty()
+            let wanted = tables()
+            wanted[0].uniques = []
+            wanted[2].links = []
+            let found = compare(wanted, [])?
+            assert found.up.contains("DROP INDEX \"IDX_email\"")
+            assert found.up.contains("ALTER TABLE \"posts\" DROP CONSTRAINT \"FK_c4f9a7bd77b489e711277ee5986\"")
+            assert found.down.contains("CREATE UNIQUE INDEX \"IDX_email\" ON \"users\" (\"email\")")
+        }
+    }
+}
+
+test "nothing is generated while the database and the migrations are out of step" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+        provide { sql.pg.Pooled(db.pool) } {
+            let first = next([], tables(), "first")?
+            let behind = try { let _ = compare(tables(), [first.clone()])?; 0 } catch { CompareError.Waiting { version } => version, _ => ? }
+            assert behind == 1
+            let _ = migrate([first.clone()])?
+            let ahead = try { let _ = compare(tables(), [])?; 0 } catch { CompareError.Unknown { version } => version, _ => ? }
+            assert ahead == 1
+            let changed = first.clone()
+            changed.up.push(" ")
+            let edited = try { let _ = compare(tables(), [changed.clone()])?; 0 } catch { CompareError.Edited { version } => version, _ => ? }
+            assert edited == 1
+        }
+    }
+}
+
+test "a statement that PostgreSQL refuses is named" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+        provide { sql.pg.Pooled(db.pool) } {
+            let wanted = tables()
+            edit_column(mut wanted, "posts", "views", { mut c => c.default = "nonsense()" })
+            let refused = try { let _ = compare(wanted, [])?; "" } catch { CompareError.Refused { statement } => statement, _ => ? }
+            assert refused.contains("CREATE TABLE \"posts\"") && refused.contains("nonsense()")
+            assert sql"SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'aorta%'".scalar<i64>()? == 0
+            // An entity that isn't in the list, with a table that isn't there either.
+            let lonely = try { let _ = compare([Post.table()], [])?; "" } catch { CompareError.Refused { statement } => statement, _ => ? }
+            assert lonely.contains("REFERENCES \"users\"")
+        }
+    }
+}
+
+test "a migration becomes a file that says the same" {
+    let m = Migration { version: 12, name: "add_price", up: "ALTER TABLE \"a\" ADD COLUMN \"p\" text DEFAULT 'US$$ \\ 5';\nSELECT 1;", down: "SELECT 2;" }
+    assert m.file_name() == "0012_add_price.blood"
+    let expected = """
+        namespace app
+
+        priv fn add_price() -> Step {
+            Step {
+                version: 12
+                name: "add_price"
+                up: \"""
+                    ALTER TABLE "a" ADD COLUMN "p" text DEFAULT 'US$$$$ \\\\ 5';
+                    SELECT 1;
+                    \"""
+                down: \"""
+                    SELECT 2;
+                    \"""
+            }
+        }
+        """
+    assert m.source("app", "Step") == "$expected\n"
+}

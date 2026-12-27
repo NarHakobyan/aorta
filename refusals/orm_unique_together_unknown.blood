@@ -1,0 +1,9 @@
+// expect: Thing has no field `title`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "things", unique_together: "name, title")
+struct Thing {
+    id: aorta.Id,
+    name: str,
+}

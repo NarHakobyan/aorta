@@ -1,0 +1,18 @@
+// expect: `was` is for columns
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "users")
+struct User {
+    id: aorta.Id,
+    email: Option<str>,
+}
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note {
+    id: aorta.Id,
+    user_id: aorta.Id,
+    @aorta.orm.Entity(here: "user_id", was: "person")
+    user: aorta.orm.One<User>,
+}

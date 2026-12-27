@@ -6,58 +6,69 @@ pub struct Column.Attrs { pub name: str = "" }
 
 /// A type that a column can hold. `@derive(aorta.orm.Column)` implements it for an enum without
 /// fields, which also needs `Copy` and `Eq`. An `Option` of a column type allows `NULL`.
-@deriver(derive_column, attrs: Column.Attrs, outputs: ["default"], uses: [aorta.orm.internal.choice_stored, aorta.orm.internal.choice_loaded])
+@deriver(derive_column, attrs: Column.Attrs, outputs: ["default"], uses: [aorta.orm.internal.choice_kind, aorta.orm.internal.choice_stored, aorta.orm.internal.choice_loaded])
 pub trait Column {
     fn stored(value: Self) -> sql.Val
     fn loaded(value: sql.Val) -> Self fails { sql.Error }
+    fn kind() -> Kind
 }
 
 impl Column for str {
+    fn kind() -> Kind { Kind { sql_type: "text" } }
     fn stored(value: str) -> sql.Val { sql.text(value) }
     fn loaded(value: sql.Val) -> str fails { sql.Error } { sql.FromVal.from_val(value)? }
 }
 
 impl Column for bool {
+    fn kind() -> Kind { Kind { sql_type: "boolean" } }
     fn stored(value: bool) -> sql.Val { sql.bool(value) }
     fn loaded(value: sql.Val) -> bool fails { sql.Error } { sql.FromVal.from_val(value)? }
 }
 
 impl Column for i16 {
+    fn kind() -> Kind { Kind { sql_type: "smallint" } }
     fn stored(value: i16) -> sql.Val { sql.int(value.to_i64()) }
     fn loaded(value: sql.Val) -> i16 fails { sql.Error } { sql.FromVal.from_val(value)? }
 }
 
 impl Column for i32 {
+    fn kind() -> Kind { Kind { sql_type: "integer" } }
     fn stored(value: i32) -> sql.Val { sql.int(value.to_i64()) }
     fn loaded(value: sql.Val) -> i32 fails { sql.Error } { sql.FromVal.from_val(value)? }
 }
 
 impl Column for i64 {
+    fn kind() -> Kind { Kind { sql_type: "bigint" } }
     fn stored(value: i64) -> sql.Val { sql.int(value) }
     fn loaded(value: sql.Val) -> i64 fails { sql.Error } { sql.FromVal.from_val(value)? }
 }
 
 impl Column for f32 {
+    fn kind() -> Kind { Kind { sql_type: "real" } }
     fn stored(value: f32) -> sql.Val { sql.real(value.to_f64()) }
     fn loaded(value: sql.Val) -> f32 fails { sql.Error } { sql.FromVal.from_val(value)? }
 }
 
 impl Column for f64 {
+    fn kind() -> Kind { Kind { sql_type: "double precision" } }
     fn stored(value: f64) -> sql.Val { sql.real(value) }
     fn loaded(value: sql.Val) -> f64 fails { sql.Error } { sql.FromVal.from_val(value)? }
 }
 
 impl Column for Vec<u8> {
+    fn kind() -> Kind { Kind { sql_type: "bytea" } }
     fn stored(value: Vec<u8>) -> sql.Val { sql.bytes(value) }
     fn loaded(value: sql.Val) -> Vec<u8> fails { sql.Error } { sql.FromVal.from_val(value)? }
 }
 
 impl Column for aorta.Id {
+    fn kind() -> Kind { Kind { sql_type: "uuid" } }
     fn stored(value: aorta.Id) -> sql.Val { sql.text(value.text()) }
     fn loaded(value: sql.Val) -> aorta.Id fails { sql.Error } { aorta.Id.parse(text_of(value)?) ?? fail sql.Error.Decode }
 }
 
 impl Column for std.time.Date {
+    fn kind() -> Kind { Kind { sql_type: "date" } }
     fn stored(value: std.time.Date) -> sql.Val { sql.text(std.time.format_date(value)) }
     fn loaded(value: sql.Val) -> std.time.Date fails { sql.Error } {
         let text = text_of(value)?
@@ -67,6 +78,7 @@ impl Column for std.time.Date {
 
 /// PostgreSQL keeps microseconds and rounds the rest away.
 impl Column for std.time.Timestamp {
+    fn kind() -> Kind { Kind { sql_type: "timestamptz" } }
     fn stored(value: std.time.Timestamp) -> sql.Val { sql.text(std.time.format_rfc3339(value)) }
     fn loaded(value: sql.Val) -> std.time.Timestamp fails { sql.Error } {
         // PostgreSQL writes `2026-12-28 10:00:00.5+04`, with minutes in the offset only when it has any.
@@ -77,6 +89,10 @@ impl Column for std.time.Timestamp {
 }
 
 impl<T: Column> Column for Option<T> {
+    fn kind() -> Kind {
+        let inner = T.kind()
+        Kind { sql_type: inner.sql_type.clone(), choices: inner.choices.clone(), nullable: true }
+    }
     fn stored(value: Option<T>) -> sql.Val { match value { .Some(v) => T.stored(v), .None => .Null } }
     fn loaded(value: sql.Val) -> Option<T> fails { sql.Error } { if value is .Null { .None } else { .Some(T.loaded(value)?) } }
 }
@@ -96,6 +112,9 @@ pub fn aorta.orm.internal.choice_loaded<T: std.Copy>(value: sql.Val, names: Vec<
     fail sql.Error.Decode
 }
 
+/// For derived code.
+pub fn aorta.orm.internal.choice_kind(names: Vec<str>) -> Kind { Kind { sql_type: "", choices: names.clone() } }
+
 /// Deriver behind [[Column]].
 pub fn derive_column(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let variants = s.variants()
@@ -110,11 +129,13 @@ pub fn derive_column(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
         names.push(std.meta.str_lit(mut b, std.meta.attr_str(v.attrs, "name", v.name)?))
         values.push(std.meta.enum_unit(mut b, s.target, v.name))
     }
+    let kind = std.meta.declared_use(s, "aorta.orm.internal.choice_kind")?
     let store = std.meta.declared_use(s, "aorta.orm.internal.choice_stored")?
     let load = std.meta.declared_use(s, "aorta.orm.internal.choice_loaded")?
     let loaded: std.meta.Expr = quote { $load::<$me>($value, [..$names], [..$values]) }
     std.meta.emit(b, [
         std.meta.ImplFn { name: "stored", overflow: .Default, body: quote { $store::<$me>($value, [..$names], [..$values]) } },
+        std.meta.ImplFn { name: "kind", overflow: .Default, body: quote { $kind([..$names]) } },
         std.meta.ImplFn { name: "loaded", overflow: .Default, body: quote { $loaded? } },
     ])
 }

@@ -1,0 +1,10 @@
+// expect: `unique` already makes finding rows by it fast
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "things")
+struct Thing {
+    id: aorta.Id,
+    @aorta.orm.Entity(unique: true, index: true)
+    name: str,
+}

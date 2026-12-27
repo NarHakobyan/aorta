@@ -1,0 +1,87 @@
+/// What entities say about their tables, in a form that can be compared with a database.
+namespace aorta.orm
+
+/// One table: `Post.table()`.
+@derive(Eq, Show)
+pub struct Table {
+    pub name: str,
+    /// What it was called before, or empty.
+    pub was: str = "",
+    pub columns: Vec<TableColumn>,
+    pub key: Rule,
+    pub uniques: Vec<Rule> = [],
+    pub indexes: Vec<Rule> = [],
+    pub links: Vec<Link> = [],
+}
+
+@derive(Eq, Show)
+pub struct TableColumn {
+    pub name: str,
+    /// What it was called before, or empty.
+    pub was: str = "",
+    /// As SQL, such as `text`. A name of an enum type is quoted.
+    pub sql_type: str,
+    /// The values of its enum type, or empty for any other type.
+    pub choices: Vec<str> = [],
+    pub nullable: bool = false,
+    /// As SQL, or empty.
+    pub default: str = "",
+    /// Whether the database computes or counts it, which no entity describes.
+    pub special: bool = false,
+}
+
+/// Columns that a primary key, a unique rule or an index is about.
+@derive(Eq, Show)
+pub struct Rule {
+    /// Its name in the database, or empty before it has one.
+    pub name: str = "",
+    pub columns: Vec<str>,
+    /// Whether a unique rule is only an index.
+    pub as_index: bool = false,
+}
+
+/// A foreign key.
+@derive(Eq, Show)
+pub struct Link {
+    /// Its name in the database, or empty before it has one.
+    pub name: str = "",
+    pub columns: Vec<str>,
+    pub table: str,
+    pub keys: Vec<str>,
+    pub on_delete: str = "NO ACTION",
+    pub on_update: str = "NO ACTION",
+}
+
+/// How the database stores a type.
+pub struct Kind {
+    /// Empty for an enum, whose type is named after its table and column.
+    pub sql_type: str,
+    pub choices: Vec<str> = [],
+    pub nullable: bool = false,
+}
+
+/// For derived code. The lists of rules are columns with `,` between them, and `;` between rules.
+pub fn aorta.orm.internal.table(name: str, was: str, key: str, columns: Vec<TableColumn>, uniques: str, indexes: str, links: Vec<Link>) -> Table {
+    Table { name: name.clone(), was: was.clone(), columns: columns.clone(), key: Rule { columns: [key.clone()] }, uniques: rules_in(uniques), indexes: rules_in(indexes), links: links.clone() }
+}
+
+/// For derived code: `said` is what the attributes say, and the field's type `F` says the rest.
+pub fn aorta.orm.internal.table_column<F: Column>(table: str, said: TableColumn) -> TableColumn {
+    let kind = F.kind()
+    let own = if kind.choices.is_empty() { kind.sql_type.clone() } else { quoted_name("${table}_${said.name}_enum") }
+    TableColumn { sql_type: if said.sql_type == "" { own } else { said.sql_type.clone() }, choices: kind.choices.clone(), nullable: kind.nullable, ..said.clone() }
+}
+
+/// For derived code.
+pub fn aorta.orm.internal.link<R: Entity>(column: str, on_delete: str, on_update: str) -> Link {
+    Link { columns: [column.clone()], table: R.table_name(), keys: [R.key_name()], on_delete: action(on_delete), on_update: action(on_update) }
+}
+
+priv fn action(text: str) -> str { if text == "" { "NO ACTION" } else { text.clone() } }
+
+priv fn rules_in(text: str) -> Vec<Rule> { [Rule { columns: [c.clone() for c in r.split(",")] } for r in text.split(";") if r != ""] }
+
+/// `name` as SQL writes it when it can be anything.
+priv fn quoted_name(name: str) -> str { "\"${name.replace("\"", "\"\"")}\"" }
+
+priv fn quoted_names(names: Vec<str>) -> str { std.text.join([quoted_name(n) for n in names], ", ") }

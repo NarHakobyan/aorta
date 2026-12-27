@@ -5,6 +5,9 @@ namespace aorta.orm
 pub struct Entity.Attrs {
     /// On the struct: the table's name.
     pub table: str = "",
+    /// On the struct or on a column: its name before this one, so that a new migration renames it
+    /// and keeps what it holds.
+    pub was: str = "",
     /// On the struct: fields that can't have the same values together in two rows, such as
     /// `"post_id, language"`. Separate several such rules with `;`.
     pub unique_together: str = "",
@@ -12,6 +15,8 @@ pub struct Entity.Attrs {
     pub index_together: str = "",
     /// The column's name, if not like the field's.
     pub column: str = "",
+    /// The column's type in SQL, such as `"varchar(80)"`, if not the usual one for the field's type.
+    pub sql_type: str = "",
     /// Marks the primary key, if it isn't the field `id`.
     pub pk: bool = false,
     /// No two rows can have the same value.
@@ -41,6 +46,7 @@ pub struct Entity.Attrs {
 ///
 /// - `Post.query()` starts a [[Query]].
 /// - `Post.c()` lists its columns and `Post.r()` its relations, for conditions and for `with`.
+/// - `Post.table()` describes the table, for [[compare]].
 /// - `Post.find(id)` answers one row.
 /// - `Post.insert(Post.New { .. })` and `Post.insert_all(rows)` add rows and answer them whole. A
 ///   `Post.New` has no field for a key of type `aorta.Id`, which is made here, or for columns marked
@@ -63,6 +69,7 @@ pub struct Entity.Attrs {
         aorta.orm.internal.count, aorta.orm.internal.wanted, aorta.orm.internal.nothing_wanted,
         aorta.orm.internal.many_of, aorta.orm.internal.one_of, aorta.orm.internal.take_many, aorta.orm.internal.take_one,
         aorta.orm.internal.no_many, aorta.orm.internal.no_one,
+        TableColumn, aorta.orm.internal.table, aorta.orm.internal.table_column, aorta.orm.internal.link,
         Draft, Change, Condition, sql.Val, sql.Db, std.sys.Random, std.sys.Clock,
         aorta.orm.internal.given, aorta.orm.internal.given_or_default, aorta.orm.internal.no_option,
         aorta.orm.internal.insert, aorta.orm.internal.insert_all, aorta.orm.internal.insert_as_is, aorta.orm.internal.insert_all_as_is,
@@ -70,6 +77,7 @@ pub struct Entity.Attrs {
     ],
 )
 pub trait Entity {
+    fn table() -> Table
     fn table_name() -> str
     /// The primary key's column.
     fn key_name() -> str

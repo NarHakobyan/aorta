@@ -1,0 +1,131 @@
+/// Reading what tables a PostgreSQL schema has.
+namespace aorta.orm
+
+@derive(sql.Row)
+priv struct ColumnFound { table_name: str, name: str, sql_type: str, nullable: bool, default_value: str, special: bool, choices: str }
+
+@derive(sql.Row)
+priv struct RuleFound { table_name: str, name: str, kind: str, columns: str, other_table: str, other_columns: str, on_delete: str, on_update: str }
+
+@derive(sql.Row)
+priv struct IndexFound { table_name: str, name: str, is_unique: bool, columns: str, special: bool }
+
+@derive(sql.Row)
+priv struct OtherFound { what: str, name: str, table_name: str }
+
+// Names with a line break in them would be cut in two here. Nobody has those.
+priv fn lines_of(text: str) -> Vec<str> { if text == "" { [] } else { text.split("\n") } }
+
+/// The tables of `schema` by name, each with its columns in order. The defaults and types are spelled
+/// the way PostgreSQL does, so that two schemas can be compared.
+priv fn tables_in(schema: str) -> Vec<Table> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Table> = []
+    for c in columns_in(schema)? {
+        if out.is_empty() || out[out.len() - 1].name != c.table_name { out.push(Table { name: c.table_name.clone(), columns: [], key: Rule { columns: [] } }) }
+        let last = out.len() - 1
+        out[last].columns.push(TableColumn { name: c.name.clone(), sql_type: c.sql_type.clone(), choices: lines_of(c.choices), nullable: c.nullable, default: c.default_value.clone(), special: c.special })
+    }
+    for r in rules_in_schema(schema)? {
+        let .Some(i) = place_of(out, r.table_name) else { continue }
+        let columns = lines_of(r.columns)
+        match r.kind {
+            "p" => out[i].key = Rule { name: r.name.clone(), columns }
+            "u" => out[i].uniques.push(Rule { name: r.name.clone(), columns })
+            "f" => out[i].links.push(Link { name: r.name.clone(), columns, table: r.other_table.clone(), keys: lines_of(r.other_columns), on_delete: action_named(r.on_delete), on_update: action_named(r.on_update) })
+            _ => {}
+        }
+    }
+    for x in indexes_in(schema)? {
+        let .Some(i) = place_of(out, x.table_name) else { continue }
+        if x.special { continue }
+        let rule = Rule { name: x.name.clone(), columns: lines_of(x.columns), as_index: x.is_unique }
+        if x.is_unique { out[i].uniques.push(rule) } else { out[i].indexes.push(rule) }
+    }
+    out
+}
+
+priv fn place_of(tables: Vec<Table>, name: str) -> Option<u64> { tables.find_index({ t => t.name == name }) }
+
+priv fn action_named(letter: str) -> str {
+    match letter {
+        "c" => "CASCADE"
+        "r" => "RESTRICT"
+        "n" => "SET NULL"
+        "d" => "SET DEFAULT"
+        _ => "NO ACTION"
+    }
+}
+
+/// What `schema` has besides `tables` that an entity can't describe.
+priv fn others_in(schema: str, tables: Vec<str>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for r in rules_in_schema(schema)? { if (r.kind == "c" || r.kind == "x") && tables.contains(r.table_name) { out.push("the check rule ${r.name} on ${r.table_name}") } }
+    for x in indexes_in(schema)? { if x.special && tables.contains(x.table_name) { out.push("the index ${x.name} on ${x.table_name}") } }
+    for c in columns_in(schema)? { if c.special && tables.contains(c.table_name) { out.push("how ${c.table_name}.${c.name} gets its values") } }
+    for o in other_things_in(schema)? {
+        if o.what == "view" { out.push("the view ${o.name}") } else if tables.contains(o.table_name) { out.push("the trigger ${o.name} on ${o.table_name}") }
+    }
+    out
+}
+
+priv fn columns_in(schema: str) -> Vec<ColumnFound> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT c.relname AS table_name, a.attname AS name, format_type(a.atttypid, a.atttypmod) AS sql_type, NOT a.attnotnull AS nullable,
+            coalesce(pg_get_expr(d.adbin, d.adrelid), '') AS default_value, a.attgenerated <> '' OR a.attidentity <> '' AS special,
+            coalesce((SELECT string_agg(e.enumlabel, chr(10) ORDER BY e.enumsortorder) FROM pg_enum e WHERE e.enumtypid = a.atttypid), '') AS choices
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+        LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+        WHERE n.nspname = $schema AND c.relkind IN ('r', 'p') AND NOT c.relispartition
+        ORDER BY c.relname, a.attnum
+        """.query_as<ColumnFound>()?
+}
+
+priv fn rules_in_schema(schema: str) -> Vec<RuleFound> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT c.relname AS table_name, k.conname AS name, k.contype::text AS kind,
+            coalesce((SELECT string_agg(a.attname, chr(10) ORDER BY p.place) FROM unnest(k.conkey) WITH ORDINALITY p(num, place) JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = p.num), '') AS columns,
+            coalesce(o.relname, '') AS other_table,
+            coalesce((SELECT string_agg(a.attname, chr(10) ORDER BY p.place) FROM unnest(k.confkey) WITH ORDINALITY p(num, place) JOIN pg_attribute a ON a.attrelid = k.confrelid AND a.attnum = p.num), '') AS other_columns,
+            k.confdeltype::text AS on_delete, k.confupdtype::text AS on_update
+        FROM pg_constraint k
+        JOIN pg_class c ON c.oid = k.conrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        LEFT JOIN pg_class o ON o.oid = k.confrelid
+        WHERE n.nspname = $schema AND k.contype IN ('p', 'u', 'f', 'c', 'x') AND NOT c.relispartition
+        ORDER BY c.relname, k.conname
+        """.query_as<RuleFound>()?
+}
+
+/// Indexes that no primary key or unique rule made. One is special if it isn't a plain index of columns.
+priv fn indexes_in(schema: str) -> Vec<IndexFound> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT c.relname AS table_name, x.relname AS name, i.indisunique AS is_unique,
+            coalesce((SELECT string_agg(a.attname, chr(10) ORDER BY p.place) FROM unnest(i.indkey::int2[]) WITH ORDINALITY p(num, place) JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = p.num), '') AS columns,
+            i.indpred IS NOT NULL OR i.indexprs IS NOT NULL OR m.amname <> 'btree' OR i.indnatts <> i.indnkeyatts
+                OR EXISTS (SELECT 1 FROM unnest(i.indoption::int2[]) o(flags) WHERE o.flags <> 0)
+                OR EXISTS (SELECT 1 FROM unnest(i.indclass::oid[]) o(class) JOIN pg_opclass s ON s.oid = o.class WHERE NOT s.opcdefault) AS special
+        FROM pg_index i
+        JOIN pg_class x ON x.oid = i.indexrelid
+        JOIN pg_am m ON m.oid = x.relam
+        JOIN pg_class c ON c.oid = i.indrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $schema AND c.relkind IN ('r', 'p') AND NOT c.relispartition
+            AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.indexrelid AND k.contype IN ('p', 'u', 'x'))
+        ORDER BY c.relname, x.relname
+        """.query_as<IndexFound>()?
+}
+
+priv fn other_things_in(schema: str) -> Vec<OtherFound> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT 'view' AS what, c.relname::text AS name, '' AS table_name
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $schema AND c.relkind IN ('v', 'm')
+        UNION ALL
+        SELECT 'trigger', t.tgname::text, c.relname::text
+        FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $schema AND NOT t.tgisinternal
+        ORDER BY 1, 2
+        """.query_as<OtherFound>()?
+}

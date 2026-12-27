@@ -1,0 +1,37 @@
+namespace aorta.orm
+
+test "an entity describes its table" {
+    let users = User.table()
+    assert users.name == "users" && users.was == ""
+    assert [c.name.clone() for c in users.columns] == ["id", "created_at", "updated_at", "email", "role"]
+    assert users.key.columns == ["id"]
+    assert [u.columns.clone() for u in users.uniques] == [["email"]]
+    let role = users.columns[4]
+    assert role.sql_type == "\"users_role_enum\"" && role.choices == ["USER", "ADMIN"] && role.default == "'USER'" && !role.nullable
+    assert users.columns[3].nullable && users.columns[3].sql_type == "text"
+    assert users.columns[1].default == "now()"
+    let posts = Post.table()
+    assert [c.name.clone() for c in posts.columns] == ["id", "user_id", "slug", "views"]
+    assert [u.columns.clone() for u in posts.uniques] == [["user_id", "slug"]]
+    assert [i.columns.clone() for i in posts.indexes] == [["views"]]
+    assert posts.links == [Link { columns: ["user_id"], table: "users", keys: ["id"], on_delete: "CASCADE", on_update: "CASCADE" }]
+}
+
+@derive(Entity)
+@Entity(table: "things", was: "stuff", unique_together: "first, second; second, third", index_together: "third, first")
+struct Thing {
+    id: aorta.Id,
+    @Entity(was: "initial")
+    first: str,
+    @Entity(sql_type: "varchar(80)", column: "number_two")
+    second: Option<str>,
+    third: i32,
+}
+
+test "names, types and rules can be said in an entity" {
+    let t = Thing.table()
+    assert t.was == "stuff" && t.columns[1].was == "initial"
+    assert t.columns[2].sql_type == "varchar(80)" && t.columns[2].nullable
+    assert [u.columns.clone() for u in t.uniques] == [["first", "number_two"], ["number_two", "third"]]
+    assert [i.columns.clone() for i in t.indexes] == [["third", "first"]]
+}

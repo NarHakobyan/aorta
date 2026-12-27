@@ -1,0 +1,9 @@
+// expect: is for several fields
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "things", unique_together: "name")
+struct Thing {
+    id: aorta.Id,
+    name: str,
+}

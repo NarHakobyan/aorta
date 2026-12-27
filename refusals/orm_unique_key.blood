@@ -1,0 +1,9 @@
+// expect: a primary key is already unique and indexed
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "things")
+struct Thing {
+    @aorta.orm.Entity(unique: true)
+    id: aorta.Id,
+}
