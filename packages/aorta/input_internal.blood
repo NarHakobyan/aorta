@@ -22,6 +22,8 @@ pub fn aorta.internal.closed_clean(object: aorta.internal.Object, known: str, mu
     if object.raw.value is .Some(.Object { keys, .. }) {
         let names = known.split(",")
         for key in keys.view_of() {
+            // `?lang` belongs to the server, on any route: see `language_of`.
+            if object.raw.spelled && key == "lang" { continue }
             if !names.contains(key) { add_error(mut errors, path(object.raw.at, key), "unknown", "isn't a known field") }
         }
     }

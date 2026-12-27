@@ -121,6 +121,7 @@ priv fn list(target: str) -> http.TestRes fails { GuardError, http.RouteConflict
 test "query parameters follow the same rules, read from text" {
     assert list("/members")?.body_text()? == "${Paging { q: .None }}"
     assert list("/members?page=3&order=BLUE&q=%20ada%20&exact=true")?.body_text()? == "${Paging { page: Positive(3), order: .Blue, q: .Some("ada"), exact: true }}"
+    assert list("/members?lang=en_US")?.status == 200
     let res = list("/members?page=0&order=UP&exact=maybe&size=9")?
     assert res.status == 422
     assert codes(res)? == [("page", "positive"), ("order", "one_of"), ("exact", "boolean"), ("size", "unknown")]
