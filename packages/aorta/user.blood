@@ -1,0 +1,26 @@
+/// Who a request comes from.
+namespace aorta
+
+/// A user of the application, as its [[Authenticator]] knows them.
+@derive(Eq, Show)
+pub struct User {
+    pub id: str,
+    pub roles: Vec<str>,
+}
+
+/// Decides which user, if any, a request comes from. The application supplies the layer.
+pub service Authenticator {
+    /// The user `req` comes from, or `.None` when it names nobody the application knows.
+    fn authenticate(req: http.Request) -> Option<User>
+}
+
+/// The user on whose behalf the current request was made.
+pub service CurrentUser {
+    /// The current user. `.None` only on a public route that was called without signing in.
+    fn get() -> Option<User>
+}
+
+/// The current user of one request. Provide it around that request, never around the whole app.
+pub layer CurrentUser.Of(user: Option<User>): CurrentUser {
+    fn get() -> Option<User> { user.clone() }
+}

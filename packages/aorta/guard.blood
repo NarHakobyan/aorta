@@ -1,0 +1,56 @@
+/// The guard: applies each route's access rule before the route runs.
+namespace aorta
+
+/// The access rules don't cover the application's routes. `route` is the first one that differs.
+@derive(Eq, Show)
+pub struct GuardError { pub route: str }
+
+/// Every route of an application with its access rule.
+pub struct Guards { priv rules: Map<str, Rule> }
+
+/// Pairs the routes of the root controller's `contract` with its `access_rules`.
+pub fn Guards.new(contract: http.ApiContract, access_rules: Vec<RouteRule>) -> Guards fails { GuardError } {
+    let rules: Map<str, Rule> = Map.new()
+    for i in 0..contract.endpoints.len() {
+        let endpoint = contract.endpoints[i]
+        rules.insert(route_key(endpoint.method, endpoint.path), access_rules[i].rule.clone())
+    }
+    Guards { rules }
+}
+
+priv fn route_key(method: http.Method, path: str) -> str { "$method $path" }
+
+priv fn Guards.rule_for(g: Guards, req: http.Request) -> Option<Rule> {
+    let .Some(path) = req.route_pattern() else { return .None }
+    g.rules.lookup(route_key(req.method(), path))
+}
+
+/// An application: its routes, its access rules, and how to run one request for one user.
+pub service App {
+    /// Registers the root controller's routes.
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict }
+    /// The access rule of every route in `routes`.
+    fn guards() -> Guards fails { GuardError }
+    /// Runs `req`, which the guard has already let through, on behalf of `user`.
+    fn handle(mut req: http.Request, user: Option<User>) -> http.Response
+}
+
+/// Puts the guard in front of the provided [[App]]. A request reaches `App.handle` only when its
+/// route's access rule allows its user. Private, so that [[serve]] and [[call]] are the only ways
+/// in and neither can leave it out.
+priv layer Guard(guards: Guards): http.App needs { App, Authenticator } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { App.routes(mut b)? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        let .Some(rule) = guards.rule_for(req) else { return http.Response.status_problem(500) }
+        let user = Authenticator.authenticate(req)
+        match rule {
+            .Public => {}
+            .SignedIn => {
+                if user is .None { return http.Response.status_problem(401) }
+            }
+        }
+        App.handle(mut req, user)
+    }
+}

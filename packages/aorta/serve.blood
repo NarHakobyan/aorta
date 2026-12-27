@@ -1,10 +1,17 @@
-/// Starting an `aorta` application.
+/// Running an `aorta` application, for real and in tests.
 namespace aorta
 
-/// Serves the provided `http.App` on `127.0.0.1:port` until the process ends.
+/// Serves the provided [[App]] on `127.0.0.1:port`, behind its access rules, until the process ends.
 ///
-/// Fails with `std.sys.IoError` when the port can't be opened, and with `http.RouteConflict`
-/// when two controllers claim the same route.
-pub fn serve(port: u16) needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, http.RouteConflict } {
-    http.serve(port)?
+/// Fails with `std.sys.IoError` when the port can't be opened, with `http.RouteConflict` when two
+/// controllers claim the same route, and with [[GuardError]] when a route has no access rule.
+pub fn serve(port: u16) needs { App, Authenticator, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, http.RouteConflict, GuardError } {
+    let guards = App.guards()?
+    provide { Guard(guards) } { http.serve(port)? }
+}
+
+/// Sends `req` through the provided [[App]] and its access rules without a socket, for tests.
+pub fn call(req: http.TestReq) -> http.TestRes needs { App, Authenticator } fails { GuardError } {
+    let guards = App.guards()?
+    provide { Guard(guards) } { http.call_req(req) }
 }
