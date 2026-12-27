@@ -181,6 +181,26 @@ impl Input for std.Uuid {
     fn write(value: std.Uuid) -> std.json.Value { .Str { value: value.text() } }
 }
 
+/// A day, as `2026-12-27`.
+impl Input for std.time.Date {
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<std.time.Date> {
+        let found: Option<std.time.Date> = match raw.value { .Some(.Str { value }) => (try std.time.parse_date(value.trim())).ok(), _ => .None }
+        if found is .None { wrong(raw, mut errors, "date", "must be a date such as 2026-12-27") }
+        found
+    }
+    fn write(value: std.time.Date) -> std.json.Value { .Str { value: std.time.format_date(value) } }
+}
+
+/// A moment, as `2026-12-27T18:30:00Z` or with an offset such as `+04:00`. It's always written in UTC.
+impl Input for std.time.Timestamp {
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<std.time.Timestamp> {
+        let found: Option<std.time.Timestamp> = match raw.value { .Some(.Str { value }) => (try std.time.parse_rfc3339(value.trim())).ok(), _ => .None }
+        if found is .None { wrong(raw, mut errors, "date_time", "must be a date and time such as 2026-12-27T18:30:00Z") }
+        found
+    }
+    fn write(value: std.time.Timestamp) -> std.json.Value { .Str { value: std.time.format_rfc3339(value) } }
+}
+
 impl<T: Input> Input for Option<T> {
     fn read(raw: Raw, mut errors: FieldErrors) -> Option<Option<T>> {
         match raw.value {

@@ -93,6 +93,8 @@ impl Schema for u64 { fn schema(mut _types: Types) -> std.json.Value { json_obje
 impl Schema for i64 { fn schema(mut _types: Types) -> std.json.Value { json_object([("type", json_text("integer"))]) } }
 impl Schema for f64 { fn schema(mut _types: Types) -> std.json.Value { json_object([("type", json_text("number"))]) } }
 impl Schema for std.Uuid { fn schema(mut _types: Types) -> std.json.Value { json_object([("type", json_text("string")), ("format", json_text("uuid"))]) } }
+impl Schema for std.time.Date { fn schema(mut _types: Types) -> std.json.Value { json_object([("type", json_text("string")), ("format", json_text("date"))]) } }
+impl Schema for std.time.Timestamp { fn schema(mut _types: Types) -> std.json.Value { json_object([("type", json_text("string")), ("format", json_text("date-time"))]) } }
 impl Schema for Id { fn schema(mut types: Types) -> std.json.Value { Schema.schema<std.Uuid>(mut types) } }
 
 impl<T: Schema> Schema for Option<T> {

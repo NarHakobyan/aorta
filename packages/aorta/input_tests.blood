@@ -177,3 +177,33 @@ test "text can be turned into capitals, and links cleaned up" {
     assert read.code == "AB1"
     assert read.site == "https://linkedin.com/in/ada"
 }
+
+@derive(Copy, Input)
+struct Booking {
+    pub day: std.time.Date,
+    pub starts_at: std.time.Timestamp,
+    pub ends_at: Option<std.time.Timestamp> = .None,
+}
+
+test "dates and times are read, and written back in UTC" {
+    let read = std.json.decode<Booking>(r#"{"day":" 2028-02-29 ","starts_at":"2026-11-06T22:05:00+01:00"}"#)?
+    assert std.time.format_date(read.day) == "2028-02-29"
+    assert std.time.format_rfc3339(read.starts_at) == "2026-11-06T21:05:00Z"
+    assert read.ends_at is .None
+    assert std.json.encode(read).contains(r#""day":"2028-02-29","starts_at":"2026-11-06T21:05:00Z""#)
+}
+
+test "a date that isn't one is refused, however it's damaged" {
+    for day in ["2026-02-29", "2026-13-01", "29.02.2028", "", "2028-02-29T00:00:00Z"] {
+        assert (try std.json.decode<Booking>("{\"day\":\"$day\",\"starts_at\":\"2026-11-06T22:05:00Z\"}")).is_err()
+    }
+    for at in ["2026-11-06", "2026-11-06T25:00:00Z", "2026-11-06T22:05:00", "0000-01-01T00:00:00Z", "9999-12-31T23:59:59Z", "now"] {
+        assert (try std.json.decode<Booking>("{\"day\":\"2028-02-29\",\"starts_at\":\"$at\"}")).is_err()
+    }
+    let good = "2026-11-06T22:05:00.125+01:00"
+    for i in 0..good.len() {
+        for swap in ["", "0", "9", "-", "+", ":", ".", "Z", "é"] {
+            let _ = try std.json.decode<Booking>("{\"day\":\"${good[0..i]}$swap\",\"starts_at\":\"${good[0..i]}$swap${good[i + 1..good.len()]}\"}")
+        }
+    }
+}

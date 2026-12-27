@@ -21,6 +21,8 @@ struct ShelfDraft {
     pub contact: Email,
     pub label: str = "",
     pub owner: Option<Id>,
+    pub built_on: Option<std.time.Date>,
+    pub seen_at: Option<std.time.Timestamp>,
 }
 
 @derive(http.Api, Guarded)
@@ -88,6 +90,8 @@ test "a schema says what a type looks like" {
     assert at(doc, "${draft}properties>bookCount") == r#"{"type":"integer","minimum":1,"maximum":9}"#
     assert at(doc, "${draft}properties>contact") == r#"{"type":"string","minLength":1,"format":"email"}"#
     assert at(doc, "${draft}properties>owner") == r#"{"type":["string","null"],"format":"uuid"}"#
+    assert at(doc, "${draft}properties>builtOn") == r#"{"type":["string","null"],"format":"date"}"#
+    assert at(doc, "${draft}properties>seenAt") == r#"{"type":["string","null"],"format":"date-time"}"#
 }
 
 test "each route says what it takes, what it answers and who may call it" {
