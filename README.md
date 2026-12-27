@@ -12,6 +12,7 @@ A web framework for [Blood](https://github.com/anomalyco/blood), for people who 
 | `aorta.config` | Typed settings from TOML, `.env` and the environment |
 | `aorta.s3` | Stores files in Amazon S3 or anything that speaks its API |
 | `aorta.nats` | Calls other services through NATS |
+| `aorta.orm` | Describes PostgreSQL tables as entities, with typed queries and generated migrations |
 
 ## Install
 
@@ -51,6 +52,24 @@ The other packages are optional. Add the ones you need to `deps`:
         source: .Git { url: "https://github.com/NarHakobyan/aorta.git", branch: "main", path: "packages/nats" }
         caps: [.Clock, .Net, .Random]
     }
+```
+
+`aorta.orm` needs Blood's database packages too:
+
+```blood
+    Dep {
+        name: "aorta.orm"
+        source: .Git { url: "https://github.com/NarHakobyan/aorta.git", branch: "main", path: "packages/orm" }
+        caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    }
+    Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+```
+
+and this among the `grants`:
+
+```blood
+    Grant { via: ["sql.pg", "pg"], caps: [.Clock, .Fs, .Net, .Random] }
 ```
 
 `aorta.config` also needs `Grant { via: ["aorta.config", "config"], caps: [.Env, .Fs] }`. Blood takes one grant per package, so `aorta.s3` uses the ones for `http` above.
@@ -151,18 +170,118 @@ Use an `Input` as a JSON body, as query parameters, or with `aorta.read_form` fo
 
 Every error is `application/problem+json`. The exceptions are requests too broken to reach the application, such as a malformed first line, which Blood's `http` answers itself.
 
+## Tables
+
+An entity is a struct that describes one table:
+
+```blood
+@derive(aorta.orm.Column, Copy, Eq, Show)
+pub enum Role { User, Admin }
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "users")
+pub struct User {
+    pub id: aorta.Id,
+    @aorta.orm.Entity(unique: true)
+    pub email: str,
+    @aorta.orm.Entity(default: "'User'")
+    pub role: Role,
+    @aorta.orm.Entity(there: "user_id", order: "title")
+    pub posts: aorta.orm.Many<Post>,
+}
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "posts", unique_together: "user_id, title")
+pub struct Post {
+    pub id: aorta.Id,
+    @aorta.orm.Entity(created: true)
+    pub created_at: std.time.Timestamp,
+    @aorta.orm.Entity(updated: true)
+    pub updated_at: std.time.Timestamp,
+    pub title: str,
+    pub subtitle: Option<str>,
+    pub user_id: aorta.Id,
+    @aorta.orm.Entity(here: "user_id", on_delete: "CASCADE")
+    pub user: aorta.orm.One<User>,
+}
+```
+
+A field is a column, and an `Option` allows `NULL`. A `One` or a `Many` is a relation: `here` names the field of this struct that holds the other row's id, and `there` the field of the other struct that holds this one's. `aorta.orm.Entity.Attrs` lists everything else an entity can say, such as `index`, `sql_type` and `column`.
+
+### Queries
+
+```blood
+let posts = Post.query()
+    .filter(Post.r().user.has(User.c().email.eq(email)))
+    .filter(aorta.orm.any_of([Post.c().subtitle.is_null(), Post.c().title.ilike("%blood%")]))
+    .with(Post.r().user)
+    .order(Post.c().created_at, .Desc)
+    .page(20, 0)
+    .all()?
+```
+
+`c()` lists the columns and `r()` the relations, so a condition on another entity, or with a value of another type, doesn't compile. End a query with `all`, `first` or `count`. `aorta.orm.raw(sql"..")` is a condition written as SQL, and `sql".."` can answer entities too: `.query_as<Post>()`.
+
+A relation is `.None` until `with` loads it, which takes one more query however many rows there are. Those queries can see changes made in between, unless they run in a transaction that is isolated from them.
+
+### Writes
+
+```blood
+let made = Post.insert(Post.New { title: "Hello", user_id })?
+let changed = Post.change(made.id).set(Post.c().subtitle, .Some("World")).row()?
+let gone = Post.delete_where(Post.c().user_id.eq(user_id))?
+```
+
+An insert answers the whole row, with the id made here and the times made by the database. `insert_all` adds many rows, all or none. A change writes only the columns it names, plus the `updated` one. Changing or deleting takes an id or a condition, and a condition that says nothing is refused.
+
+### Migrations
+
+`aorta.orm.compare` finds out how a database differs from the entities, and writes the migration for it:
+
+```blood
+let found = aorta.orm.compare([User.table(), Post.table()], migrations)?
+if !found.is_empty() {
+    let next = found.migration("add_subtitles")
+    std.sys.write_text("migrations/${next.file_name()}", next.source("app", "aorta.orm.Migration"))?
+}
+```
+
+`migrations` is a `Vec<aorta.orm.Migration>`: one function in each file, listed by hand. `aorta.orm.migrate` runs those that haven't run, `applied` lists the ones that have, and `revert` undoes the newest.
+
+- **Every migration has to have run** before anything can be compared, and the database user needs the right to create a schema.
+- **Renames are never guessed.** Mark the new name with `was: "old_name"`, or the old column is dropped and its values with it. `found.warnings` says what a migration could lose or fail on.
+- **`found.left_alone`** lists what no entity describes, such as views, triggers, check rules, special indexes and tables without an entity.
+- **Undoing** brings a dropped column back without its values. If the table has rows, the column then allows `NULL`.
+
+Compare in a test too, so that nobody forgets a migration. [blood-server](https://github.com/NarHakobyan/blood-server) does, and has the command-line program.
+
+### Coming from TypeORM
+
+| TypeORM | Here |
+|---|---|
+| `@ManyToOne` and `@JoinColumn`, or the `@OneToOne` that has it | A `One` with `here` |
+| `@OneToMany`, or the other `@OneToOne` | A `Many` or a `One` with `there` |
+| `leftJoinAndSelect` | `with` |
+| `innerJoin` to filter by a relation | `has` |
+| `repository.save(entity)` | `insert`, or `change` with the columns to write |
+| `TypeOrmModule.forRoot` | `provide { sql.pg.Pooled(pool) }` |
+| `@InjectRepository` | `needs { sql.Db }` |
+| `autoLoadEntities` | The list you give `compare` |
+
+There are no subscribers, cascades in the application, lazy relations, inheritance, many-to-many relations or `synchronize`. [Why entities don't track changes](docs/adr/0003-entities-dont-track-changes.md).
+
 ## Testing
 
 `aorta.call(req)` sends a request through the real guard and validation without a socket. `aorta.call_with(options, req)` adds the server's options, rate limits and access log.
 
 ## Develop
 
-You need Blood 0.0.25 and Clang 16 or newer.
+You need Blood 0.0.25, Clang 16 or newer, and Docker for the tests of `aorta.orm`.
 
 ```sh
 blood pkg fetch
 blood check
-blood test
+sh scripts/test.sh     # all tests, with a throwaway PostgreSQL in Docker
 sh refusals/check.sh   # programs that must not compile
 ```
 
