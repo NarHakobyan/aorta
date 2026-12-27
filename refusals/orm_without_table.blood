@@ -1,0 +1,5 @@
+// expect: say which table
+namespace program
+
+@derive(aorta.orm.Entity)
+struct Thing { id: aorta.Id }

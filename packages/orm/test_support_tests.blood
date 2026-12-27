@@ -1,0 +1,168 @@
+namespace aorta.orm
+
+// What the tests share: a schema of their own in a real PostgreSQL, and the entities they use.
+
+/// Gone when the test ends. Needs `TEST_DATABASE_URL`, which `sh scripts/test.sh` sets.
+linear struct TestDatabase { pool: sql.pg.Pool, url: str, schema: str }
+
+fn TestDatabase.open() -> TestDatabase needs { std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error, pg.Error, std.os.Errno, std.NotFound } {
+    let url = std.sys.Env.var("TEST_DATABASE_URL") ?? fail std.NotFound {}
+    let schema = "test_${aorta.Id.new()?.text().replace("-", "")}"
+    script_at(url, "CREATE SCHEMA $schema")?
+    let config = sql.pg.PoolConfig.from_pg(pg.Config.from_url(url)?)
+    config.pg.options = "-c search_path=$schema"
+    TestDatabase { pool: sql.pg.Pool.open(config)?, url, schema }
+}
+
+fn TestDatabase.close(move db: TestDatabase) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error } {
+    let TestDatabase { pool, url, schema } = move db
+    pool.close()
+    script_at(url, "DROP SCHEMA $schema CASCADE")?
+}
+
+priv fn script_at(url: str, script: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error } {
+    let pool = sql.pg.Pool.open_url(url)?
+    defer pool.close()
+    provide { sql.pg.Pooled(pool) } { sql.exec_script(script)? }
+}
+
+@derive(Column, Copy, Eq, Show)
+enum Role {
+    @Column(name: "USER")
+    User,
+    @Column(name: "ADMIN")
+    Admin,
+}
+
+@derive(Entity)
+@Entity(table: "users")
+struct User {
+    id: aorta.Id,
+    @Entity(created: true)
+    created_at: std.time.Timestamp,
+    @Entity(updated: true)
+    updated_at: std.time.Timestamp,
+    @Entity(unique: true)
+    email: Option<str>,
+    @Entity(default: "'USER'")
+    role: Role,
+    @Entity(there: "author_id")
+    posts: Many<Post>,
+    @Entity(there: "user_id")
+    settings: One<Settings>,
+}
+
+@derive(Entity)
+@Entity(table: "user_settings")
+struct Settings {
+    id: aorta.Id,
+    @Entity(unique: true)
+    user_id: aorta.Id,
+    dark: bool,
+    @Entity(here: "user_id", on_delete: "CASCADE")
+    user: One<User>,
+}
+
+@derive(Entity)
+@Entity(table: "posts", unique_together: "author_id, slug")
+struct Post {
+    id: aorta.Id,
+    /// Its column has another name, so that nothing can mix the two up.
+    @Entity(column: "user_id")
+    author_id: aorta.Id,
+    slug: str,
+    @Entity(index: true)
+    views: i64,
+    @Entity(here: "author_id", on_delete: "CASCADE", on_update: "CASCADE")
+    author: One<User>,
+    @Entity(there: "post_id", order: "language")
+    texts: Many<Text>,
+}
+
+@derive(Entity)
+@Entity(table: "post_texts")
+struct Text {
+    id: aorta.Id,
+    post_id: aorta.Id,
+    language: str,
+    title: str,
+    @Entity(here: "post_id", on_delete: "CASCADE")
+    post: One<Post>,
+}
+
+/// A tree, where both ends of a relation are the same table.
+@derive(Entity)
+@Entity(table: "folders")
+struct Folder {
+    id: aorta.Id,
+    name: str,
+    parent_id: Option<aorta.Id>,
+    @Entity(here: "parent_id")
+    parent: One<Folder>,
+    @Entity(there: "parent_id", order: "name")
+    folders: Many<Folder>,
+}
+
+const TABLES: str = """
+    CREATE TYPE users_role_enum AS ENUM ('USER', 'ADMIN');
+    CREATE TABLE users (
+        id uuid PRIMARY KEY,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        email text UNIQUE,
+        role users_role_enum NOT NULL DEFAULT 'USER'
+    );
+    CREATE TABLE user_settings (
+        id uuid PRIMARY KEY,
+        user_id uuid NOT NULL UNIQUE REFERENCES users (id) ON DELETE CASCADE,
+        dark boolean NOT NULL
+    );
+    CREATE TABLE posts (
+        id uuid PRIMARY KEY,
+        user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE ON UPDATE CASCADE,
+        slug text NOT NULL,
+        views bigint NOT NULL,
+        UNIQUE (user_id, slug)
+    );
+    CREATE INDEX ON posts (views);
+    CREATE TABLE post_texts (
+        id uuid PRIMARY KEY,
+        post_id uuid NOT NULL REFERENCES posts (id) ON DELETE CASCADE,
+        language text NOT NULL,
+        title text NOT NULL
+    );
+    CREATE TABLE folders (
+        id uuid PRIMARY KEY,
+        name text NOT NULL,
+        parent_id uuid REFERENCES folders (id)
+    );
+    """
+
+/// The id that ends in `n`: ids sort by it.
+fn id_of(n: u64) -> aorta.Id {
+    let digits = "$n"
+    while digits.len() < 12 { digits = "0$digits" }
+    let .Some(id) = aorta.Id.parse("0198f0a2-7c1b-7d3e-8f00-$digits") else { return id_of(0) }
+    id
+}
+
+/// Ada (1) wrote `first` (11, 5 views) and `second` (12, 9 views). Bob (2) wrote `third` (13, 7 views). Cy (3) has no
+/// email, posts or settings. Only `first` has texts.
+const ROWS: str = """
+    INSERT INTO users (id, email, role) VALUES
+        ('0198f0a2-7c1b-7d3e-8f00-000000000001', 'ada@example.com', 'ADMIN'),
+        ('0198f0a2-7c1b-7d3e-8f00-000000000002', 'bob@example.com', 'USER'),
+        ('0198f0a2-7c1b-7d3e-8f00-000000000003', NULL, 'USER');
+    INSERT INTO user_settings (id, user_id, dark) VALUES ('0198f0a2-7c1b-7d3e-8f00-000000000101', '0198f0a2-7c1b-7d3e-8f00-000000000001', true);
+    INSERT INTO posts (id, user_id, slug, views) VALUES
+        ('0198f0a2-7c1b-7d3e-8f00-000000000011', '0198f0a2-7c1b-7d3e-8f00-000000000001', 'first', 5),
+        ('0198f0a2-7c1b-7d3e-8f00-000000000012', '0198f0a2-7c1b-7d3e-8f00-000000000001', 'second', 9),
+        ('0198f0a2-7c1b-7d3e-8f00-000000000013', '0198f0a2-7c1b-7d3e-8f00-000000000002', 'third', 7);
+    INSERT INTO post_texts (id, post_id, language, title) VALUES
+        ('0198f0a2-7c1b-7d3e-8f00-000000000021', '0198f0a2-7c1b-7d3e-8f00-000000000011', 'ru_RU', 'Privet'),
+        ('0198f0a2-7c1b-7d3e-8f00-000000000022', '0198f0a2-7c1b-7d3e-8f00-000000000011', 'en_US', 'Hello');
+    INSERT INTO folders (id, name, parent_id) VALUES
+        ('0198f0a2-7c1b-7d3e-8f00-000000000031', 'root', NULL),
+        ('0198f0a2-7c1b-7d3e-8f00-000000000032', 'zebra', '0198f0a2-7c1b-7d3e-8f00-000000000031'),
+        ('0198f0a2-7c1b-7d3e-8f00-000000000033', 'apple', '0198f0a2-7c1b-7d3e-8f00-000000000031');
+    """

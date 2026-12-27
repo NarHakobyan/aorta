@@ -1,0 +1,11 @@
+// expect: Thing has two primary keys, `a` and `b`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "things")
+struct Thing {
+    @aorta.orm.Entity(pk: true)
+    a: str,
+    @aorta.orm.Entity(pk: true)
+    b: str,
+}

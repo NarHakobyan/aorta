@@ -1,0 +1,6 @@
+// expect: Thing needs a primary key
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "things")
+struct Thing { name: str }

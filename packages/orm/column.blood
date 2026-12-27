@@ -1,0 +1,120 @@
+/// How the fields of an [[Entity]] are stored.
+namespace aorta.orm
+
+/// How the database spells one variant of an enum: `@aorta.orm.Column(name: "en_US")`.
+pub struct Column.Attrs { pub name: str = "" }
+
+/// A type that a column can hold. `@derive(aorta.orm.Column)` implements it for an enum without
+/// fields, which also needs `Copy` and `Eq`. An `Option` of a column type allows `NULL`.
+@deriver(derive_column, attrs: Column.Attrs, outputs: ["default"], uses: [aorta.orm.internal.choice_stored, aorta.orm.internal.choice_loaded])
+pub trait Column {
+    fn stored(value: Self) -> sql.Val
+    fn loaded(value: sql.Val) -> Self fails { sql.Error }
+}
+
+impl Column for str {
+    fn stored(value: str) -> sql.Val { sql.text(value) }
+    fn loaded(value: sql.Val) -> str fails { sql.Error } { sql.FromVal.from_val(value)? }
+}
+
+impl Column for bool {
+    fn stored(value: bool) -> sql.Val { sql.bool(value) }
+    fn loaded(value: sql.Val) -> bool fails { sql.Error } { sql.FromVal.from_val(value)? }
+}
+
+impl Column for i16 {
+    fn stored(value: i16) -> sql.Val { sql.int(value.to_i64()) }
+    fn loaded(value: sql.Val) -> i16 fails { sql.Error } { sql.FromVal.from_val(value)? }
+}
+
+impl Column for i32 {
+    fn stored(value: i32) -> sql.Val { sql.int(value.to_i64()) }
+    fn loaded(value: sql.Val) -> i32 fails { sql.Error } { sql.FromVal.from_val(value)? }
+}
+
+impl Column for i64 {
+    fn stored(value: i64) -> sql.Val { sql.int(value) }
+    fn loaded(value: sql.Val) -> i64 fails { sql.Error } { sql.FromVal.from_val(value)? }
+}
+
+impl Column for f32 {
+    fn stored(value: f32) -> sql.Val { sql.real(value.to_f64()) }
+    fn loaded(value: sql.Val) -> f32 fails { sql.Error } { sql.FromVal.from_val(value)? }
+}
+
+impl Column for f64 {
+    fn stored(value: f64) -> sql.Val { sql.real(value) }
+    fn loaded(value: sql.Val) -> f64 fails { sql.Error } { sql.FromVal.from_val(value)? }
+}
+
+impl Column for Vec<u8> {
+    fn stored(value: Vec<u8>) -> sql.Val { sql.bytes(value) }
+    fn loaded(value: sql.Val) -> Vec<u8> fails { sql.Error } { sql.FromVal.from_val(value)? }
+}
+
+impl Column for aorta.Id {
+    fn stored(value: aorta.Id) -> sql.Val { sql.text(value.text()) }
+    fn loaded(value: sql.Val) -> aorta.Id fails { sql.Error } { aorta.Id.parse(text_of(value)?) ?? fail sql.Error.Decode }
+}
+
+impl Column for std.time.Date {
+    fn stored(value: std.time.Date) -> sql.Val { sql.text(std.time.format_date(value)) }
+    fn loaded(value: sql.Val) -> std.time.Date fails { sql.Error } {
+        let text = text_of(value)?
+        std.time.parse_date(text) catch { std.Malformed { .. } => fail sql.Error.Decode }
+    }
+}
+
+/// PostgreSQL keeps microseconds and rounds the rest away.
+impl Column for std.time.Timestamp {
+    fn stored(value: std.time.Timestamp) -> sql.Val { sql.text(std.time.format_rfc3339(value)) }
+    fn loaded(value: sql.Val) -> std.time.Timestamp fails { sql.Error } {
+        // PostgreSQL writes `2026-12-28 10:00:00.5+04`, with minutes in the offset only when it has any.
+        let text = text_of(value)?.replace(" ", "T")
+        let short = text.len() > 3 && (text.byte(text.len() - 3) == '+' || text.byte(text.len() - 3) == '-')
+        std.time.parse_rfc3339(if short { "$text:00" } else { text }) catch { std.Malformed { .. } => fail sql.Error.Decode }
+    }
+}
+
+impl<T: Column> Column for Option<T> {
+    fn stored(value: Option<T>) -> sql.Val { match value { .Some(v) => T.stored(v), .None => .Null } }
+    fn loaded(value: sql.Val) -> Option<T> fails { sql.Error } { if value is .Null { .None } else { .Some(T.loaded(value)?) } }
+}
+
+priv fn text_of(value: sql.Val) -> str fails { sql.Error } { sql.FromVal.from_val(value)? }
+
+/// For derived code.
+pub fn aorta.orm.internal.choice_stored<T: std.Eq>(value: T, names: Vec<str>, values: Vec<T>) -> sql.Val {
+    for i in 0..values.len() { if values[i] == value { return sql.text(names[i]) } }
+    .Null
+}
+
+/// For derived code.
+pub fn aorta.orm.internal.choice_loaded<T: std.Copy>(value: sql.Val, names: Vec<str>, values: Vec<T>) -> T fails { sql.Error } {
+    let name = sql.FromVal.from_val<str>(value)?
+    for i in 0..names.len() { if names[i] == name { return values[i] } }
+    fail sql.Error.Decode
+}
+
+/// Deriver behind [[Column]].
+pub fn derive_column(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let variants = s.variants()
+    if variants.is_empty() { fail std.meta.Refused { field: "", reason: "@derive(aorta.orm.Column) goes on an enum without fields" } }
+    let b = std.meta.builder(s)
+    let me = std.meta.named_ty(mut b, s.target)
+    let value = std.meta.param(mut b, 0)
+    let names: Vec<std.meta.Expr> = []
+    let values: Vec<std.meta.Expr> = []
+    for v in variants {
+        if v.fields.len() > 0 { fail std.meta.Refused { field: v.name.clone(), reason: "@derive(aorta.orm.Column) goes on an enum without fields" } }
+        names.push(std.meta.str_lit(mut b, std.meta.attr_str(v.attrs, "name", v.name)?))
+        values.push(std.meta.enum_unit(mut b, s.target, v.name))
+    }
+    let store = std.meta.declared_use(s, "aorta.orm.internal.choice_stored")?
+    let load = std.meta.declared_use(s, "aorta.orm.internal.choice_loaded")?
+    let loaded: std.meta.Expr = quote { $load::<$me>($value, [..$names], [..$values]) }
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "stored", overflow: .Default, body: quote { $store::<$me>($value, [..$names], [..$values]) } },
+        std.meta.ImplFn { name: "loaded", overflow: .Default, body: quote { $loaded? } },
+    ])
+}

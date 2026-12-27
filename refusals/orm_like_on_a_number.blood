@@ -1,0 +1,8 @@
+// expect: type_mismatch
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "things")
+struct Thing { id: aorta.Id, size: i64 }
+
+fn wrong() -> aorta.orm.Query<Thing> { Thing.query().filter(Thing.c().size.like("1%")) }

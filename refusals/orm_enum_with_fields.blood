@@ -1,0 +1,5 @@
+// expect: goes on an enum without fields
+namespace program
+
+@derive(aorta.orm.Column)
+enum Kind { Plain, Named { name: str } }

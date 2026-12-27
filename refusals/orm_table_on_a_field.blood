@@ -1,0 +1,10 @@
+// expect: `table` goes on the struct, not on a field
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "things")
+struct Thing {
+    id: aorta.Id,
+    @aorta.orm.Entity(table: "names")
+    name: str,
+}

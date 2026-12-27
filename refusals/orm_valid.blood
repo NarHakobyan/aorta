@@ -1,0 +1,22 @@
+// expect: ok: check
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "users")
+struct User {
+    id: aorta.Id,
+    email: Option<str>,
+    @aorta.orm.Entity(there: "user_id")
+    notes: aorta.orm.Many<Note>,
+}
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note {
+    id: aorta.Id,
+    user_id: aorta.Id,
+    @aorta.orm.Entity(here: "user_id")
+    user: aorta.orm.One<User>,
+}
+
+fn notes_of(email: str) -> aorta.orm.Query<Note> { Note.query().filter(Note.r().user.has(User.c().email.eq(email))).with(Note.r().user) }

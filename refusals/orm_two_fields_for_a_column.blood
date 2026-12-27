@@ -1,0 +1,11 @@
+// expect: another field already has the column `name`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "things")
+struct Thing {
+    id: aorta.Id,
+    name: str,
+    @aorta.orm.Entity(column: "name")
+    title: str,
+}

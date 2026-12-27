@@ -1,0 +1,165 @@
+/// Finding rows, with conditions the compiler checks.
+namespace aorta.orm
+
+/// A column of `E`: `Post.c().slug`. `T` is what it holds, and `F` is the field's type, which is an
+/// `Option<T>` when the column allows `NULL`.
+pub struct Col<E, T, F> { priv name: str }
+
+/// For derived code.
+pub fn Col.new<E: Entity, T: Column, F: Column>(name: str) -> Col<E, T, F> { Col { name: name.clone() } }
+
+/// A relation from `E` to `R`: `Post.r().author`.
+pub struct Rel<E, R> { priv name: str, priv mine: str, priv theirs: str }
+
+/// For derived code.
+pub fn Rel.new<E: Entity, R: Entity>(name: str, mine: str, theirs: str) -> Rel<E, R> { Rel { name: name.clone(), mine: mine.clone(), theirs: theirs.clone() } }
+
+/// Something that holds for some rows of `E`. One that says nothing, such as [[when]] without a value,
+/// is left out wherever it's used.
+pub struct Condition<E> { priv made: sql.Query }
+
+priv fn column_of(table: str, name: str) -> sql.Query { sql"${sql.ident(table)}.${sql.ident(name)}" }
+
+priv fn compared<E: Entity, T: Column>(name: str, sign: str, value: T) -> Condition<E> { Condition { made: sql"${column_of(E.table_name(), name)} ${sql.unsafe_raw(sign)} ${T.stored(value)}" } }
+
+pub fn Col.eq<E: Entity, T: Column, F>(c: Col<E, T, F>, value: T) -> Condition<E> { compared(c.name, "=", value) }
+/// Doesn't hold where the column is `NULL`, like every comparison in SQL.
+pub fn Col.ne<E: Entity, T: Column, F>(c: Col<E, T, F>, value: T) -> Condition<E> { compared(c.name, "<>", value) }
+pub fn Col.lt<E: Entity, T: Column, F>(c: Col<E, T, F>, value: T) -> Condition<E> { compared(c.name, "<", value) }
+pub fn Col.le<E: Entity, T: Column, F>(c: Col<E, T, F>, value: T) -> Condition<E> { compared(c.name, "<=", value) }
+pub fn Col.gt<E: Entity, T: Column, F>(c: Col<E, T, F>, value: T) -> Condition<E> { compared(c.name, ">", value) }
+pub fn Col.ge<E: Entity, T: Column, F>(c: Col<E, T, F>, value: T) -> Condition<E> { compared(c.name, ">=", value) }
+/// `%` in `pattern` stands for any text and `_` for one character.
+pub fn Col.like<E: Entity, F>(c: Col<E, str, F>, pattern: str) -> Condition<E> { compared(c.name, "LIKE", pattern) }
+/// Like [[Col.like]], without telling capitals from small letters.
+pub fn Col.ilike<E: Entity, F>(c: Col<E, str, F>, pattern: str) -> Condition<E> { compared(c.name, "ILIKE", pattern) }
+pub fn Col.is_in<E: Entity, T: Column, F>(c: Col<E, T, F>, values: [T]) -> Condition<E> { Condition { made: among(column_of(E.table_name(), c.name), [T.stored(v) for v in values], true) } }
+pub fn Col.not_in<E: Entity, T: Column, F>(c: Col<E, T, F>, values: [T]) -> Condition<E> { Condition { made: among(column_of(E.table_name(), c.name), [T.stored(v) for v in values], false) } }
+pub fn Col.is_null<E: Entity, T, F>(c: Col<E, T, F>) -> Condition<E> { Condition { made: sql"${column_of(E.table_name(), c.name)} IS NULL" } }
+pub fn Col.is_not_null<E: Entity, T, F>(c: Col<E, T, F>) -> Condition<E> { Condition { made: sql"${column_of(E.table_name(), c.name)} IS NOT NULL" } }
+
+/// Whether `column` is one of `values`, sent as one array so that their number isn't limited.
+priv fn among(column: sql.Query, values: Vec<sql.Val>, inside: bool) -> sql.Query {
+    let parts: Vec<str> = []
+    for v in values {
+        parts.push(match v {
+            .Null => "NULL"
+            .Bool(b) => "$b"
+            .Int(n) => "$n"
+            .Real(n) => quoted(std.text.show(n))
+            .Text(t) => quoted(t)
+            .Bytes(b) => quoted("\\x${std.enc.hex_str(b)}")
+            // Only a column type from outside this package can be stored like this.
+            .Ext { .. } => return if inside { sql"$column IN ${sql.list(values)}" } else { sql"$column NOT IN ${sql.list(values)}" }
+        })
+    }
+    let all = "{${std.text.join(parts, ",")}}"
+    if inside { sql"$column = ANY($all)" } else { sql"$column <> ALL($all)" }
+}
+
+/// `text` as one element of a PostgreSQL array.
+priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// Holds for rows related to a row for which `c` holds: `Post.r().author.has(User.c().email.eq(email))`.
+pub fn Rel.has<E: Entity, R: Entity>(r: Rel<E, R>, c: Condition<R>) -> Condition<E> {
+    // Both sides rule out NULL, so that `none_of` turns this around exactly.
+    let mine = column_of(E.table_name(), r.mine)
+    let theirs = column_of(R.table_name(), r.theirs)
+    let matching = sql.where_all([sql"$theirs IS NOT NULL", c.made.clone()])
+    Condition { made: sql"$mine IS NOT NULL AND $mine IN (SELECT $theirs FROM ${sql.ident(R.table_name())} $matching)" }
+}
+
+/// Holds for rows with any related row.
+pub fn Rel.any<E: Entity, R: Entity>(r: Rel<E, R>) -> Condition<E> { r.has(Condition { made: sql.frag("") }) }
+
+/// Holds when all of `conditions` hold.
+pub fn all_of<E: Entity>(conditions: [Condition<E>]) -> Condition<E> { Condition { made: sql.and_all([c.made.clone() for c in conditions]) } }
+
+/// Holds when at least one of `conditions` holds.
+pub fn any_of<E: Entity>(conditions: [Condition<E>]) -> Condition<E> { Condition { made: sql.or_all([c.made.clone() for c in conditions]) } }
+
+/// Holds when none of `conditions` holds.
+pub fn none_of<E: Entity>(conditions: [Condition<E>]) -> Condition<E> {
+    let any = sql.or_all([c.made.clone() for c in conditions])
+    Condition { made: if any.is_empty() { any } else { sql"NOT ($any)" } }
+}
+
+/// The condition `f` makes from `value`, or one that says nothing when there's no value.
+pub fn when<E: Entity, T>(value: Option<T>, f: T -> Condition<E> from { f }) -> Condition<E> { match value { .Some(v) => f(v), .None => Condition { made: sql.frag("") } } }
+
+/// A condition written as SQL: `aorta.orm.raw(sql"length(slug) > $least")`.
+pub fn raw<E: Entity>(condition: sql.Query) -> Condition<E> { Condition { made: condition.clone() } }
+
+/// Which rows of `E` to find, and what to load with them.
+pub struct Query<E> { priv conditions: Vec<sql.Query>, priv orders: Vec<sql.Query>, priv window: sql.Query, priv relations: Vec<str> }
+
+/// For derived code: `Post.query()`.
+pub fn Query.new<E: Entity>() -> Query<E> { Query { conditions: [], orders: [], window: sql.frag(""), relations: [] } }
+
+/// Keeps only the rows for which `c` holds, besides what earlier filters say.
+pub fn Query.filter<E: Entity>(move q: Query<E>, c: Condition<E>) -> Query<E> {
+    q.conditions.push(c.made.clone())
+    q
+}
+
+/// Loads `relation` with one more query, however many rows there are.
+pub fn Query.with<E: Entity, R: Entity>(move q: Query<E>, relation: Rel<E, R>) -> Query<E> {
+    q.relations.push(relation.name.clone())
+    q
+}
+
+/// Sorts by `column`. Later calls sort the rows that earlier ones leave equal.
+pub fn Query.order<E: Entity, T, F>(move q: Query<E>, column: Col<E, T, F>, direction: sql.Dir) -> Query<E> {
+    let sorted = column_of(E.table_name(), column.name)
+    q.orders.push(match direction { .Asc => sql"$sorted ASC", .Desc => sql"$sorted DESC" })
+    q
+}
+
+/// Answers at most `take` rows, after leaving out the first `skip`. Sort by something unique too, or
+/// pages can overlap.
+pub fn Query.page<E: Entity>(move q: Query<E>, take: u64, skip: u64) -> Query<E> {
+    q.window = sql"LIMIT $take OFFSET $skip"
+    q
+}
+
+pub fn Query.all<E: Entity + sql.Row>(q: Query<E>) -> Vec<E> needs { sql.Db } fails { sql.Error } { found_by<E>(q, q.window)? }
+
+/// The first row, or `.None` when there's none.
+pub fn Query.first<E: Entity + sql.Row>(q: Query<E>) -> Option<E> needs { sql.Db } fails { sql.Error } {
+    for row in move found_by<E>(q, sql"LIMIT 1")? { return .Some(move row) }
+    .None
+}
+
+/// How many rows there are, whatever the page.
+pub fn Query.count<E: Entity>(q: Query<E>) -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM ${sql.ident(E.table_name())} ${sql.where_all(q.conditions)}".scalar<i64>()? }
+
+priv fn found_by<E: Entity + sql.Row>(q: Query<E>, window: sql.Query) -> Vec<E> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"${select_from<E>()} ${sql.where_all(q.conditions)} ${sql.order_by(q.orders)} $window".query_as<E>()?
+    for relation in q.relations {
+        let wanted = Entity.wanted<E>(rows, relation)
+        let found = if wanted.is_empty() { sql.Rows { columns: [], items: [] } } else { fetched(wanted)? }
+        Entity.attach<E>(mut rows, relation, found)?
+    }
+    rows
+}
+
+priv fn select_from<E: Entity>() -> sql.Query {
+    let table = E.table_name()
+    let columns = sql.join_queries([column_of(table, c) for c in E.column_names()], ", ")
+    sql"SELECT $columns FROM ${sql.ident(table)}"
+}
+
+/// Rows whose type isn't known yet.
+priv fn fetched(q: sql.Query) -> sql.Rows needs { sql.Db } fails { sql.Error } {
+    let (text, values) = q.build(sql.Db.dialect())?
+    let .Rows(rows) = sql.Db.run(.Auto, .Query, text, values, 0)? else { fail sql.Error.Internal }
+    rows
+}
+
+priv fn read_rows<T: sql.Row>(rows: sql.Rows) -> Vec<T> fails { sql.Error } {
+    if rows.items.is_empty() { return [] }
+    let map = sql.resolve_columns(T.columns(), rows.columns)?
+    let out: Vec<T> = []
+    for r in rows.items { out.push(T.from_indexed(r, map)?) }
+    out
+}
