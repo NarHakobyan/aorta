@@ -1,0 +1,138 @@
+namespace aorta
+
+@derive(Copy, Input, Eq, Show)
+enum Colour {
+    @aorta.Input(name: "RED")
+    Red,
+    @aorta.Input(name: "BLUE")
+    Blue,
+}
+
+type Positive = u64 where self > 0
+
+@derive(Input, Eq, Show)
+struct Address { pub city: str, pub zip: Option<str> }
+
+@derive(Input, Eq, Show)
+struct SignUp {
+    pub name: str,
+    @aorta.Input(lower: true)
+    pub email: Email,
+    pub password: Password,
+    @aorta.Input(must: "be above zero")
+    pub age: Positive,
+    pub newsletter: bool = false,
+    pub colour: Option<Colour>,
+    @aorta.Input(multiline: true, blank: true)
+    pub bio: str = "",
+    pub tags: Vec<str> = [],
+    pub address: Option<Address>,
+}
+
+@derive(Input, Eq, Show)
+struct Paging {
+    pub page: Positive = Positive(1),
+    pub order: Colour = Colour.Red,
+    pub q: Option<str>,
+    pub exact: bool = false,
+}
+
+@derive(http.Api, Guarded)
+service Club {
+    @http.post(path: "/members")
+    @http.body(form)
+    @aorta.public
+    fn join(form: SignUp) -> str
+
+    @http.get(path: "/members")
+    @http.query_struct(paging)
+    @aorta.public
+    fn list(paging: Paging) -> str
+}
+
+layer Club.Fake: Club {
+    fn join(form: SignUp) -> str { "$form" }
+    fn list(paging: Paging) -> str { "$paging" }
+}
+
+layer App.Club: App {
+    fn guards() -> Guards fails { GuardError } { Guards.new(Club.Http.contract(), Club.access_rules())? }
+    fn run(mut call: Call) {
+        provide { RequestScope(call.scope()), Club.Fake, Club.Http.App } { call.run() }
+    }
+}
+
+@derive(std.Json)
+struct Refusal { status: u16, errors: Vec<FieldError> }
+
+priv fn join(json: str) -> http.TestRes fails { GuardError, http.RouteConflict } {
+    provide { Authenticator.Spelled, App.Club } { call(http.TestReq.post("/members").body_json(json))? }
+}
+
+priv fn codes(res: http.TestRes) -> Vec<(str, str)> fails { std.Malformed, std.json.Bad } {
+    [(e.field.clone(), e.code.clone()) for e in res.json<Refusal>()?.errors]
+}
+
+test "a valid body reaches the handler, tidied up" {
+    let res = join(r#"{"name":"  Ada   Lovelace ","email":" Ada@Example.COM","password":"secret1","age":36,"bio":" one\n two ","colour":"BLUE","tags":["a"," b "],"address":{"city":"London"}}"#)?
+    assert res.status == 200
+    assert res.body_text()? == "${SignUp { name: "Ada Lovelace", email: Email("ada@example.com"), password: Password("secret1"), age: Positive(36), colour: .Some(.Blue), bio: "one\n two", tags: ["a", "b"], address: .Some(Address { city: "London", zip: .None }) }}"
+}
+
+test "every wrong field is reported at once, in order" {
+    let res = join(r#"{"name":" ","email":"nope","password":"abc","age":0,"newsletter":"yes","colour":"GREEN","tags":["ok",7],"address":{"zip":1},"extra":true}"#)?
+    assert res.status == 422
+    assert res.content_type() is .Some("application/problem+json")
+    assert codes(res)? == [
+        ("name", "blank"),
+        ("email", "email"),
+        ("password", "password"),
+        ("age", "positive"),
+        ("newsletter", "boolean"),
+        ("colour", "one_of"),
+        ("tags[1]", "string"),
+        ("address.city", "required"),
+        ("address.zip", "string"),
+        ("extra", "unknown"),
+    ]
+}
+
+test "a missing or null field is only an error when it's required" {
+    assert codes(join(r#"{"name":null,"colour":null}"#)?)? == [("name", "required"), ("email", "required"), ("password", "required"), ("age", "required")]
+}
+
+test "messages are for people and never repeat a password" {
+    let res = join(r#"{"name":"a","email":"nope","password":"hunter 2 with spaces","age":0}"#)?
+    let text = res.body_text()?
+    assert text.contains("must be an email address")
+    assert text.contains("must be above zero")
+    assert !text.contains("hunter")
+}
+
+test "a body that isn't an object, or isn't JSON, is refused" {
+    assert codes(join("[]")?)? == [("", "object")]
+    assert join("{")?.status == 422
+}
+
+priv fn list(target: str) -> http.TestRes fails { GuardError, http.RouteConflict } {
+    provide { Authenticator.Spelled, App.Club } { call(http.TestReq.get(target))? }
+}
+
+test "query parameters follow the same rules, read from text" {
+    assert list("/members")?.body_text()? == "${Paging { q: .None }}"
+    assert list("/members?page=3&order=BLUE&q=%20ada%20&exact=true")?.body_text()? == "${Paging { page: Positive(3), order: .Blue, q: .Some("ada"), exact: true }}"
+    let res = list("/members?page=0&order=UP&exact=maybe&size=9")?
+    assert res.status == 422
+    assert codes(res)? == [("page", "positive"), ("order", "one_of"), ("exact", "boolean"), ("size", "unknown")]
+}
+
+test "phone numbers and links are recognised" {
+    for good in ["+37491234567", "+12025550123"] { assert is_phone(good) }
+    for bad in ["37491234567", "+0123456789", "+123", "+1202555012345678", "+3749123456a"] { assert !is_phone(bad) }
+    for good in ["https://example.com", "http://localhost:3000/a?b=c", "https://a.example.co.uk/x#y"] { assert is_url(good) }
+    for bad in ["example.com", "ftp://example.com", "https://", "https://exa mple.com", "https://-bad.com", "https://127.0.0.1"] { assert !is_url(bad) }
+    for good in ["linkedin.com/in/ada", "https://www.linkedin.com", "www.linkedin.com?x=1"] { assert is_page_on(good, "linkedin.com") }
+    for bad in ["https://linkedin.com.evil.example", "https://evil.example/linkedin.com", "linkedin.comx"] { assert !is_page_on(bad, "linkedin.com") }
+    for good in ["ada@example.com", "a.b+c@sub.example.org"] { assert is_email(good) }
+    for bad in ["", "ada", "@example.com", "ada@", "ada@example", "a..b@example.com", ".a@example.com", "a@b@example.com", "a b@example.com", "ada@-x.com"] { assert !is_email(bad) }
+}

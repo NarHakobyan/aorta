@@ -93,6 +93,29 @@ priv fn explained(reason: Reason) -> http.Response {
     }
 }
 
+@derive(std.Json)
+priv struct MarkedBody { field: str = "", expected: str = "", detail: str = "" }
+
+/// Shows the field errors that `@derive(aorta.Input)` handed to `http`. `http` answers a body or
+/// query it can't read by itself and only leaves room for one error, so they arrive as JSON inside
+/// that error's text.
+priv fn with_field_errors(move res: http.Response) -> http.Response {
+    if res.status != 422 && res.status != 400 { return res }
+    let .Text(text) = res.body else { return res }
+    if !text.contains(aorta.internal.ERRORS_FIELD) { return res }
+    let marked = std.json.decode<MarkedBody>(text) catch { std.json.Bad { .. } => return res }
+    let query_start = "invalid query parameter '${aorta.internal.ERRORS_FIELD}"
+    let json: str = if marked.field == aorta.internal.ERRORS_FIELD {
+        marked.expected
+    } else if marked.detail.starts_with(query_start) && marked.detail.ends_with("'") {
+        marked.detail[query_start.len()..marked.detail.len() - 1].clone()
+    } else {
+        return res
+    }
+    let errors = std.json.decode<Vec<FieldError>>(json) catch { std.json.Bad { .. } => return res }
+    explained(Reason { status: 422, code: .None, errors })
+}
+
 /// The language `req` asks for, out of the server's: from `X-Language-Code`, `?lang`, `X-Lang` or
 /// `Accept-Language`, whichever first names a supported one.
 priv fn language_of(options: Options, req: http.Request) -> Option<str> {

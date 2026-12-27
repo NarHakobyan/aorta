@@ -1,0 +1,197 @@
+/// Reading what a client sent, and saying everything that's wrong with it at once.
+namespace aorta
+
+/// How to read one field: `@aorta.Input(lower: true)`. Text always loses the spaces around it.
+pub struct Input.Attrs {
+    /// On an enum's variant: how clients spell it. The variant's own name if empty.
+    pub name: str = "",
+    /// Turns text into lower case.
+    pub lower: bool = false,
+    /// Drops spaces, dashes, dots and brackets, as people write them in phone numbers.
+    pub compact: bool = false,
+    /// Keeps line breaks and repeated spaces, which otherwise become one space.
+    pub multiline: bool = false,
+    /// Accepts empty text.
+    pub blank: bool = false,
+    /// Finishes the sentence "must ..." when the field's refined type refuses a value.
+    pub must: str = "",
+}
+
+/// A type that can be read from a request. `@derive(aorta.Input)` implements it for a struct, which
+/// can then be a JSON body (`@http.body`) or query parameters (`@http.query_struct`), and for an
+/// enum without fields.
+///
+/// A client that sends anything wrong gets 422 with one entry for every wrong, missing or unknown
+/// field. Rules belong in the field's type: `type Title = str where self.len() <= 100`, and
+/// `@aorta.Input(must: "have at most 100 characters")` on the field says so to the client.
+@deriver(
+    derive_input,
+    attrs: Input.Attrs,
+    outputs: ["default", "impl std.Json for {T}", "impl http.Query for {T}"],
+    uses: [
+        Input.Attrs, std.Json, http.Query, std.Option, Raw, FieldErrors,
+        aorta.internal.Object, aorta.internal.open, aorta.internal.closed_clean, aorta.internal.field, aorta.internal.field_if_there,
+        aorta.internal.holding, aorta.internal.taken, aorta.internal.there, aorta.internal.one_of,
+        aorta.internal.object_of, aorta.internal.written, aorta.internal.choice_of,
+        aorta.internal.to_json, aorta.internal.from_json, aorta.internal.absent, aorta.internal.from_query, aorta.internal.from_pairs, aorta.internal.write_query,
+    ],
+)
+pub trait Input {
+    /// Reads `raw`, adding what's wrong with it to `errors` and answering `.None` if anything is.
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<Self>
+    /// The value as a client would send it.
+    fn write(value: Self) -> std.json.Value
+}
+
+/// One value as the client sent it, and how to read it.
+pub struct Raw {
+    /// `.None` when the client left the field out.
+    priv value: Option<std.json.Value>,
+    /// Where it is, for messages: `address.city`.
+    priv at: str,
+    /// Whether it comes from a query string, where numbers and booleans are text.
+    priv spelled: bool,
+    priv how: Input.Attrs,
+}
+
+/// A whole body or query string.
+priv fn whole(value: std.json.Value, spelled: bool) -> Raw { Raw { value: .Some(value.clone()), at: "", spelled, how: Input.Attrs {} } }
+
+/// Everything wrong with one request, in the order it was found.
+pub struct FieldErrors { priv found: Vec<FieldError> }
+
+priv fn no_errors() -> FieldErrors { FieldErrors { found: [] } }
+
+priv fn add_error(mut e: FieldErrors, at: str, code: str, message: str) {
+    e.found.push(FieldError { field: at.clone(), code: code.clone(), message: message.clone() })
+}
+
+priv fn wrong(raw: Raw, mut errors: FieldErrors, code: str, message: str) {
+    match raw.value {
+        .None | .Some(.Null) => add_error(mut errors, raw.at, "required", "is required")
+        .Some(_) => add_error(mut errors, raw.at, code, message)
+    }
+}
+
+priv fn spelled_text(raw: Raw) -> Option<str> {
+    if !raw.spelled { return .None }
+    match raw.value { .Some(.Str { value }) => .Some(value.trim()), _ => .None }
+}
+
+impl Input for str {
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<str> {
+        let .Some(.Str { value }) = raw.value else { wrong(raw, mut errors, "string", "must be text"); return .None }
+        let text = tidy(value, raw.how)
+        if text == "" && !raw.how.blank { add_error(mut errors, raw.at, "blank", "must not be empty"); return .None }
+        .Some(text)
+    }
+    fn write(value: str) -> std.json.Value { .Str { value: value.clone() } }
+}
+
+priv fn tidy(text: str, how: Input.Attrs) -> str {
+    let out = text.trim()
+    if how.compact {
+        for mark in [" ", "-", ".", "(", ")"] { out = out.replace(mark, "") }
+    } else if !how.multiline {
+        out = std.text.join([w.clone() for w in out.replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ") if w != ""], " ")
+    }
+    if how.lower { std.text.lower(out) } else { out }
+}
+
+impl Input for bool {
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<bool> {
+        if raw.value is .Some(.Bool { value }) { return .Some(value) }
+        match spelled_text(raw) {
+            .Some("true") => return .Some(true)
+            .Some("false") => return .Some(false)
+            _ => {}
+        }
+        wrong(raw, mut errors, "boolean", "must be true or false")
+        .None
+    }
+    fn write(value: bool) -> std.json.Value { .Bool { value } }
+}
+
+priv fn u64_of(text: str) -> Option<u64> {
+    .Some(std.num.parse_u64(text) catch { std.Malformed { .. } => return .None, std.Overflow {} => return .None })
+}
+
+priv fn i64_of(text: str) -> Option<i64> {
+    .Some(std.num.parse_i64(text) catch { std.Malformed { .. } => return .None, std.Overflow {} => return .None })
+}
+
+impl Input for u64 {
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<u64> {
+        let found: Option<u64> = match spelled_text(raw) {
+            .Some(text) => u64_of(text)
+            .None => match raw.value { .Some(v) => v.as_u64(), .None => .None }
+        }
+        if found is .None { wrong(raw, mut errors, "whole_number", "must be a whole number") }
+        found
+    }
+    fn write(value: u64) -> std.json.Value { std.json.Value.from_u64(value) }
+}
+
+impl Input for i64 {
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<i64> {
+        let found: Option<i64> = match spelled_text(raw) {
+            .Some(text) => i64_of(text)
+            .None => match raw.value { .Some(v) => v.as_i64(), .None => .None }
+        }
+        if found is .None { wrong(raw, mut errors, "whole_number", "must be a whole number") }
+        found
+    }
+    fn write(value: i64) -> std.json.Value { std.json.Value.from_i64(value) }
+}
+
+impl Input for f64 {
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<f64> {
+        let found: Option<f64> = match spelled_text(raw) {
+            .Some(text) => (try std.num.parse_f64(text)).ok()
+            .None => match raw.value { .Some(v) => v.as_f64(), .None => .None }
+        }
+        if found is .None { wrong(raw, mut errors, "number", "must be a number") }
+        found
+    }
+    fn write(value: f64) -> std.json.Value { std.json.Value.from_f64(value) }
+}
+
+impl Input for std.Uuid {
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<std.Uuid> {
+        let found: Option<std.Uuid> = match raw.value { .Some(.Str { value }) => (try std.Uuid.parse(value.trim())).ok(), _ => .None }
+        if found is .None { wrong(raw, mut errors, "uuid", "must be a UUID") }
+        found
+    }
+    fn write(value: std.Uuid) -> std.json.Value { .Str { value: value.text() } }
+}
+
+impl<T: Input> Input for Option<T> {
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<Option<T>> {
+        match raw.value {
+            .None | .Some(.Null) => .Some(.None)
+            .Some(_) => match move T.read(raw, mut errors) { .Some(v) => .Some(.Some(move v)), .None => .None }
+        }
+    }
+    fn write(value: Option<T>) -> std.json.Value { match value { .Some(v) => T.write(v), .None => .Null } }
+}
+
+impl<T: Input> Input for Vec<T> {
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<Vec<T>> {
+        let items: Vec<std.json.Value> = match raw.value {
+            .Some(.List { items }) => items.view_of().to_vec()
+            // `?tag=a` is a list with one item.
+            .Some(one) => if raw.spelled { [one.clone()] } else { wrong(raw, mut errors, "list", "must be a list"); return .None }
+            .None => { wrong(raw, mut errors, "list", "must be a list"); return .None }
+        }
+        let out: Vec<T> = []
+        for i in 0..items.len() {
+            let item = Raw { value: .Some(items[i].clone()), at: "${raw.at}[$i]", spelled: raw.spelled, how: raw.how.clone() }
+            match move T.read(item, mut errors) { .Some(v) => out.push(move v), .None => {} }
+        }
+        if out.len() == items.len() { .Some(move out) } else { .None }
+    }
+    fn write(value: Vec<T>) -> std.json.Value {
+        let items: Vec<std.json.Value> = [T.write(v) for v in value]
+        .List { items: move items.items }
+    }
+}

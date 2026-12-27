@@ -1,0 +1,210 @@
+/// The deriver behind `@derive(aorta.Input)`.
+namespace aorta
+
+/// One field of the struct being derived.
+priv struct Planned {
+    name: str,
+    /// The type to read it as: a refined type's base.
+    read_as: std.meta.Ty,
+    refined: Option<std.meta.Refined>,
+    /// The refined type itself.
+    own_type: std.meta.Def,
+    message: str,
+    how: Vec<std.meta.AttrArg>,
+    has_default: bool,
+}
+
+/// Deriver behind [[Input]].
+pub fn derive_input(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let b = std.meta.builder(s)
+    let (read, written) = match info.shape {
+        std.meta.DefShape.Struct { fields, .. } => struct_bodies(s, mut b, fields)?
+        std.meta.DefShape.Enum { variants, .. } => enum_bodies(s, mut b, variants)?
+        _ => { fail std.meta.Refused { field: "", reason: "@derive(aorta.Input) goes on a struct, or an enum without fields" } }
+    }
+    let me = std.meta.named_ty(mut b, s.target)
+    std.meta.items(b, [
+        .Impl { trait_def: s.trait_def, self_type: me, fns: [body("read", read), body("write", written)] },
+        .Impl { trait_def: std.meta.declared_use(s, "std.Json")?, self_type: me, fns: [
+            body("to_json", passed_on(s, mut b, "to_json", [.Read, .Inout, .Inout], me, false)?),
+            body("from_json", from_json_body(s, mut b, me, false)?),
+            body("from_json_at", from_json_body(s, mut b, me, true)?),
+            body("absent", passed_on(s, mut b, "absent", [], me, true)?),
+        ] },
+        .Impl { trait_def: std.meta.declared_use(s, "http.Query")?, self_type: me, fns: [
+            body("from_query", passed_on(s, mut b, "from_query", [.Read], me, true)?),
+            body("from_query_pairs", passed_on(s, mut b, "from_pairs", [.Read], me, true)?),
+            body("write_query", passed_on(s, mut b, "write_query", [.Read, .Inout, .Inout], me, false)?),
+        ] },
+    ])
+}
+
+priv fn body(name: str, expr: std.meta.Expr) -> std.meta.ImplFn { std.meta.ImplFn { name: name.clone(), overflow: .Default, body: expr } }
+
+/// `aorta.internal.<helper><Me>(params..)`, with `?` when it can fail.
+priv fn passed_on(s: std.meta.Schema, mut b: std.meta.Builder, helper: str, conventions: Vec<std.meta.Convention>, me: std.meta.Ty, fails_too: bool) -> std.meta.Expr fails { std.meta.Refused } {
+    let args: Vec<std.meta.CallArg> = []
+    for i in 0..conventions.len() { args.push(std.meta.CallArg { convention: conventions[i], value: std.meta.param(mut b, i.to_u32()) }) }
+    let made = helper_call(s, mut b, helper, [me], args)?
+    if fails_too { std.meta.push_expr(mut b, .Propagate { value: made }) } else { made }
+}
+
+priv fn from_json_body(s: std.meta.Schema, mut b: std.meta.Builder, me: std.meta.Ty, with_depth: bool) -> std.meta.Expr fails { std.meta.Refused } {
+    let bytes = std.meta.param(mut b, 0)
+    let at = std.meta.param(mut b, 1)
+    let depth = if with_depth { std.meta.param(mut b, 2) } else { std.meta.u64_lit(mut b, 0) }
+    let made = helper_call(s, mut b, "from_json", [me], [lent(bytes), std.meta.inout_arg(at), lent(depth)])?
+    std.meta.push_expr(mut b, .Propagate { value: made })
+}
+
+priv fn helper_call(s: std.meta.Schema, mut b: std.meta.Builder, helper: str, type_args: Vec<std.meta.Ty>, args: Vec<std.meta.CallArg>) -> std.meta.Expr fails { std.meta.Refused } {
+    std.meta.push_expr(mut b, .Call { callee: std.meta.declared_use(s, "aorta.internal.$helper")?, type_args: type_args.clone(), has_member: false, member: "", args: args.clone() })
+}
+
+priv fn planned(s: std.meta.Schema, f: std.meta.Field) -> Planned fails { std.meta.Refused } {
+    let has_default = !(f.default is .Required)
+    match f.refined {
+        .None => Planned { name: f.name.clone(), read_as: f.ty, refined: .None, own_type: s.target, message: "", how: f.attrs.clone(), has_default }
+        .Some(r) => {
+            let .Named { def, .. } = s.types[f.ty.id] else { fail std.meta.Refused { field: f.name.clone(), reason: "can't find the refined type of this field" } }
+            Planned { name: f.name.clone(), read_as: r.base, refined: .Some(r.clone()), own_type: def, message: must_be(s, f, r)?, how: f.attrs.clone(), has_default }
+        }
+    }
+}
+
+/// What a client is told when the rule of a refined type is broken.
+priv fn must_be(s: std.meta.Schema, f: std.meta.Field, r: std.meta.Refined) -> str fails { std.meta.Refused } {
+    let written = std.meta.attr_str(f.attrs, "must", "")?
+    if written != "" { return "must $written" }
+    let path: str = match s.types[f.ty.id] { .Named { def, .. } => std.meta.def_info(s, def).path, _ => "" }
+    match path {
+        "aorta.Email" => "must be an email address"
+        "aorta.Password" => "must be at least 6 letters, digits or the characters !#$%&*@^"
+        "aorta.Phone" => "must be a phone number with its country code, such as +37491234567"
+        "aorta.Url" => "must be a web address starting with http:// or https://"
+        "aorta.TmpKey" => "must be the key of a temporary upload, starting with tmp/"
+        _ => "must be a valid ${snake(r.name).replace("_", " ")}"
+    }
+}
+
+/// `PhoneNumber` as `phone_number`.
+priv fn snake(name: str) -> str {
+    let short = name.split(".")
+    let out: str = ""
+    for c in short[short.len() - 1].chars() {
+        let letter: str = ""
+        std.text.push_char(mut letter, c)
+        let low = std.text.ascii_lower_str(letter)
+        if low != letter && out != "" { out.push("_") }
+        out.push(low)
+    }
+    out
+}
+
+priv fn how_expr(s: std.meta.Schema, mut b: std.meta.Builder, field: str, refined: Option<std.meta.Refined>, how: Vec<std.meta.AttrArg>) -> std.meta.Expr fails { std.meta.Refused } {
+    let inits: Vec<std.meta.FieldInit> = []
+    for key in ["lower", "compact", "multiline", "blank"] {
+        let on = std.meta.attr_bool(how, key)?
+        inits.push(std.meta.FieldInit { name: key.clone(), value: std.meta.push_expr(mut b, .Bool { value: on }) })
+    }
+    if std.meta.has_attr(how, "must")? && refined is .None { fail std.meta.Refused { field: field.clone(), reason: "`must` describes the rule of a refined type, and this field has none" } }
+    if std.meta.has_attr(how, "name")? { fail std.meta.Refused { field: field.clone(), reason: "`name` is for an enum's variants" } }
+    std.meta.quote_record(mut b, std.meta.declared_use(s, "aorta.Input.Attrs")?, inits)
+}
+
+priv fn struct_bodies(s: std.meta.Schema, mut b: std.meta.Builder, fields: Vec<std.meta.Field>) -> (std.meta.Expr, std.meta.Expr) fails { std.meta.Refused } {
+    let plans: Vec<Planned> = []
+    for f in fields { plans.push(planned(s, f)?) }
+    let names = std.text.join([p.name.clone() for p in plans], ",")
+    let option = std.meta.declared_use(s, "std.Option")?
+    let steps: Vec<std.meta.Step> = []
+    let raw = std.meta.param(mut b, 0)
+    let errors = std.meta.param(mut b, 1)
+    let object_ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "aorta.internal.Object")?)
+    let opened = helper_call(s, mut b, "open", [], [lent(raw), std.meta.inout_arg(errors)])?
+    steps.push(.Let { name: "object", ty: object_ty, value: opened })
+    for i in 0..plans.len() {
+        let p = plans[i]
+        let object = std.meta.local(mut b, "object")
+        let name = std.meta.str_lit(mut b, p.name)
+        let how = how_expr(s, mut b, p.name, p.refined, p.how)?
+        let helper = if p.has_default { "field_if_there" } else { "field" }
+        let read = helper_call(s, mut b, helper, [p.read_as], [lent(object), lent(name), lent(how), std.meta.inout_arg(errors)])?
+        if p.refined is .Some(r) {
+            let holds = std.meta.push_expr(mut b, .Def { target: r.holds })
+            let code = std.meta.str_lit(mut b, snake(r.name))
+            let message = std.meta.str_lit(mut b, p.message)
+            read = helper_call(s, mut b, "holding", [p.read_as], [owned(read), lent(holds), lent(object), lent(name), lent(code), lent(message), std.meta.inout_arg(errors)])?
+        }
+        let ty = std.meta.push_ty(mut b, .Named { def: option, args: [p.read_as] })
+        steps.push(.Let { name: std.meta.numbered("field_", i), ty, value: read })
+    }
+    // Everything was read. Build the struct only if nothing was wrong.
+    let inits: Vec<std.meta.FieldInit> = []
+    for i in 0..plans.len() {
+        if !plans[i].has_default {
+            let found = std.meta.local(mut b, std.meta.numbered("field_", i))
+            inits.push(std.meta.FieldInit { name: plans[i].name.clone(), value: taken_value(s, mut b, plans[i], found)? })
+        }
+    }
+    let me = std.meta.named_ty(mut b, s.target)
+    let made: Vec<std.meta.Step> = [.Let { name: "made", ty: me, value: std.meta.quote_record(mut b, s.target, inits) }]
+    for i in 0..plans.len() {
+        if plans[i].has_default {
+            let made_local = std.meta.local(mut b, "made")
+            let slot = std.meta.field_expr(mut b, made_local, plans[i].name)
+            let found = std.meta.local(mut b, std.meta.numbered("field_", i))
+            let there = helper_call(s, mut b, "there", [plans[i].read_as], [lent(found)])?
+            let value = taken_value(s, mut b, plans[i], found)?
+            let assign = std.meta.push_expr(mut b, .Assign { place: slot, value })
+            made.push(.Do { expr: std.meta.if_expr(mut b, there, assign, std.meta.unit(mut b)) })
+        }
+    }
+    let result = std.meta.local(mut b, "made")
+    let some = std.meta.push_expr(mut b, .EnumInit { ty: option, type_args: [me], variant: "Some", fields: [std.meta.FieldInit { name: "value", value: std.meta.push_expr(mut b, .Move { value: result }) }] })
+    let none = std.meta.push_expr(mut b, .EnumInit { ty: option, type_args: [me], variant: "None", fields: [] })
+    let object = std.meta.local(mut b, "object")
+    let known = std.meta.str_lit(mut b, names)
+    let clean = helper_call(s, mut b, "closed_clean", [], [lent(object), lent(known), std.meta.inout_arg(errors)])?
+    let built = std.meta.seq(mut b, made, some)
+    let read_body = std.meta.seq(mut b, steps, std.meta.if_expr(mut b, clean, built, none))
+
+    let value = std.meta.param(mut b, 0)
+    let parts: Vec<std.meta.ListItem> = []
+    for p in plans {
+        let part = std.meta.field_expr(mut b, value, p.name)
+        parts.push(.Value { expr: helper_call(s, mut b, "written", [p.read_as], [lent(part)])? })
+    }
+    let list = std.meta.push_expr(mut b, .List { items: parts, clause: .None })
+    let written = helper_call(s, mut b, "object_of", [], [lent(known), owned(list)])?
+    (read_body, written)
+}
+
+/// The value of a field that was read without errors, as the field's own type.
+priv fn taken_value(s: std.meta.Schema, mut b: std.meta.Builder, p: Planned, found: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
+    let base = helper_call(s, mut b, "taken", [p.read_as], [owned(found)])?
+    match p.refined {
+        .None => base
+        // Checks the rule once more, which can't fail after `holding`.
+        .Some(_) => std.meta.push_expr(mut b, .Call { callee: p.own_type, type_args: [], has_member: false, member: "", args: [lent(base)] })
+    }
+}
+
+priv fn enum_bodies(s: std.meta.Schema, mut b: std.meta.Builder, variants: Vec<std.meta.Variant>) -> (std.meta.Expr, std.meta.Expr) fails { std.meta.Refused } {
+    let names: Vec<std.meta.ListItem> = []
+    let values: Vec<std.meta.ListItem> = []
+    for v in variants {
+        if v.fields.len() > 0 { fail std.meta.Refused { field: v.name.clone(), reason: "@derive(aorta.Input) needs an enum whose variants have no fields" } }
+        names.push(.Value { expr: std.meta.str_lit(mut b, std.meta.attr_str(v.attrs, "name", v.name)?) })
+        values.push(.Value { expr: std.meta.push_expr(mut b, .EnumInit { ty: s.target, type_args: [], variant: v.name.clone(), fields: [] }) })
+    }
+    let me = std.meta.named_ty(mut b, s.target)
+    let first = std.meta.param(mut b, 0)
+    let errors = std.meta.param(mut b, 1)
+    let name_list = std.meta.push_expr(mut b, .List { items: names, clause: .None })
+    let value_list = std.meta.push_expr(mut b, .List { items: values, clause: .None })
+    let read = helper_call(s, mut b, "one_of", [me], [lent(first), lent(name_list), lent(value_list), std.meta.inout_arg(errors)])?
+    let written = helper_call(s, mut b, "choice_of", [me], [lent(first), lent(name_list), lent(value_list)])?
+    (read, written)
+}

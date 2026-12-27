@@ -136,7 +136,7 @@ priv fn run_request(mut req: http.Request, move scope: Scope) -> http.Response n
         .Some(given_back) => { req = move given_back }
         .None => {}
     }
-    std.mem.replace(mut call.answer, Option<http.Response>.None) ?? http.Response.status_problem(500)
+    with_field_errors(std.mem.replace(mut call.answer, Option<http.Response>.None) ?? http.Response.status_problem(500))
 }
 
 /// The server's side of the application, on the thread that reads and writes connections. Every
