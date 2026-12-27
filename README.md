@@ -43,7 +43,7 @@ fn notes(mut r: http.At<Notes.Http.Routes>) -> http.Response
 
 The application supplies two layers. An `aorta.Authenticator` turns a request into an `aorta.User` or nobody. An `aorta.App` lists the routes and their rules, and runs one request for one user; copy it from [root.blood](https://github.com/NarHakobyan/blood-server/blob/main/app/root.blood). Handlers read the user through `needs { aorta.CurrentUser }`.
 
-`aorta.serve(port)` always puts the guard in front, and refuses to start if a route has no rule. In tests, `aorta.call(req)` sends a request through the same guard without a socket.
+`aorta.serve(port)` always puts the guard in front. It refuses to start if the rules don't match the root controller's routes, and a route the guard doesn't know answers 500 without running. In tests, `aorta.call(req)` sends a request through the same guard without a socket.
 
 ## Install
 

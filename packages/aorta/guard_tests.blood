@@ -37,7 +37,9 @@ layer Authenticator.Spelled: Authenticator {
 }
 
 layer App.Posts: App {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { let _ = Posts.Http.Routes.register(mut b, 0)? }
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        provide { CurrentUser.Of(.None), Posts.Fake, Posts.Http.App } { http.App.routes(mut b)? }
+    }
     fn guards() -> Guards fails { GuardError } { Guards.new(Posts.Http.contract(), Posts.access_rules())? }
     fn handle(mut req: http.Request, user: Option<User>) -> http.Response {
         provide { CurrentUser.Of(user), Posts.Fake, Posts.Http.App } { http.App.handle(mut req) }

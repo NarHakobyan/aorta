@@ -53,8 +53,13 @@ priv fn verdict(rule: Rule, user: Option<User>) -> Verdict {
 }
 
 /// An application: its routes, its access rules, and how to run one request for one user.
+///
+/// All three must come from the same root controller. The guard checks a request by its path, but
+/// the root controller then runs it by route number, so a `handle` with other controllers than
+/// `routes` would run a route nobody checked. Provide the same bundle in both.
 pub service App {
-    /// Registers the root controller's routes.
+    /// Registers the root controller's routes: `http.App.routes(mut b)?` inside the bundle that
+    /// `handle` provides, with `CurrentUser.Of(.None)`.
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict }
     /// The access rule of every route in `routes`.
     fn guards() -> Guards fails { GuardError }

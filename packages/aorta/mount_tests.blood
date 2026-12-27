@@ -59,7 +59,9 @@ layer Site.Fake: Site needs { Reports, Drafts } {
 }
 
 layer App.Site: App {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { let _ = Site.Http.Routes.register(mut b, 0)? }
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        provide { CurrentUser.Of(.None), Reports.Fake, Drafts.Fake, Site.Fake, Site.Http.App } { http.App.routes(mut b)? }
+    }
     fn guards() -> Guards fails { GuardError } { Guards.new(Site.Http.contract(), Site.access_rules())? }
     fn handle(mut req: http.Request, user: Option<User>) -> http.Response {
         provide { CurrentUser.Of(user), Reports.Fake, Drafts.Fake, Site.Fake, Site.Http.App } { http.App.handle(mut req) }
@@ -84,5 +86,67 @@ test "an allowed user reaches the mounted controller it asked for" {
     provide { Authenticator.Spelled, App.Site } {
         assert call(http.TestReq.get("/v1/reports").bearer("ada:admin"))?.body_text()? == "reports"
         assert call(http.TestReq.get("/v1/drafts/7").bearer("ada:admin"))?.body_text()? == "draft 7"
+    }
+}
+
+/// Mounts Reports again, one level further down.
+@derive(http.Api, Guarded)
+service Team {
+    @http.mount(path: "/reports")
+    @aorta.mounted(rules: Reports.access_rules)
+    fn reports(mut r: http.At<Reports.Http.Routes>) -> http.Response
+
+    @http.get(path: "/")
+    @aorta.signed_in
+    fn list() -> str
+}
+
+layer Team.Fake: Team needs { Reports } {
+    fn reports(mut r: http.At<Reports.Http.Routes>) -> http.Response { Reports.Http.handle(mut r) }
+    fn list() -> str { "team" }
+}
+
+@derive(http.Api, Guarded)
+service Company {
+    @http.mount(path: "/drafts")
+    @aorta.mounted(rules: Drafts.access_rules)
+    fn drafts(mut r: http.At<Drafts.Http.Routes>) -> http.Response
+
+    @http.mount(path: "/teams/{team}")
+    @aorta.mounted(rules: Team.access_rules)
+    fn team(team: str, mut r: http.At<Team.Http.Routes>) -> http.Response
+
+    @http.get(path: "/")
+    @aorta.public
+    fn list() -> str
+}
+
+layer Company.Fake: Company needs { Drafts, Team } {
+    fn drafts(mut r: http.At<Drafts.Http.Routes>) -> http.Response { Drafts.Http.handle(mut r) }
+    fn team(team: str, mut r: http.At<Team.Http.Routes>) -> http.Response { Team.Http.handle(mut r) }
+    fn list() -> str { "company" }
+}
+
+layer App.Company: App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        provide { CurrentUser.Of(.None), Reports.Fake, Drafts.Fake, Team.Fake, Company.Fake, Company.Http.App } { http.App.routes(mut b)? }
+    }
+    fn guards() -> Guards fails { GuardError } { Guards.new(Company.Http.contract(), Company.access_rules())? }
+    fn handle(mut req: http.Request, user: Option<User>) -> http.Response {
+        provide { CurrentUser.Of(user), Reports.Fake, Drafts.Fake, Team.Fake, Company.Fake, Company.Http.App } { http.App.handle(mut req) }
+    }
+}
+
+test "rules survive a mount inside a mount" {
+    provide { Authenticator.Spelled, App.Company } {
+        assert anonymous("/")? == 200
+        assert anonymous("/drafts")? == 200
+        assert anonymous("/drafts/1")? == 401
+        assert anonymous("/teams/red")? == 401
+        assert anonymous("/teams/red/reports")? == 401
+        assert anonymous("/teams/red/reports/1")? == 200
+        assert call(http.TestReq.get("/teams/red").bearer("bob:"))?.body_text()? == "team"
+        assert call(http.TestReq.get("/teams/red/reports").bearer("bob:"))?.status == 403
+        assert call(http.TestReq.get("/teams/red/reports").bearer("ada:admin"))?.body_text()? == "reports"
     }
 }
