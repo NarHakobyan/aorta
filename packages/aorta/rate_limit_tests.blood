@@ -1,0 +1,39 @@
+namespace aorta
+
+priv fn from(address: str) -> http.TestReq { http.TestReq.get("/catalog").header("X-Forwarded-For", address) }
+
+test "a client is refused once it passes its limit, and told when to come back" {
+    provide { std.sys.Clock.Fixed, std.Log.Null, Authenticator.Spelled, App.Shop } {
+        provide { RateLimiter.Memory(2, 60) } {
+            let options = Options { behind_proxy: true }
+            assert call_with(options, from("1.1.1.1"))?.status == 200
+            assert call_with(options, from("1.1.1.1"))?.status == 200
+            let refused = call_with(options, from("1.1.1.1"))?
+            assert refused.status == 429
+            assert refused.content_type() is .Some("application/problem+json")
+            assert std.num.parse_u64(refused.header("Retry-After") ?? "0")? > 0
+        }
+    }
+}
+
+test "clients and routes are counted apart" {
+    provide { std.sys.Clock.Fixed, std.Log.Null, Authenticator.Spelled, App.Shop } {
+        provide { RateLimiter.Memory(1, 60) } {
+            let options = Options { behind_proxy: true }
+            assert call_with(options, from("1.1.1.1"))?.status == 200
+            assert call_with(options, from("2.2.2.2"))?.status == 200
+            assert call_with(options, http.TestReq.get("/items/1").header("X-Forwarded-For", "1.1.1.1"))?.status == 200
+            assert call_with(options, from("1.1.1.1"))?.status == 429
+        }
+    }
+}
+
+test "a client can't dodge its limit by writing its own address" {
+    provide { std.sys.Clock.Fixed, std.Log.Null, Authenticator.Spelled, App.Shop } {
+        provide { RateLimiter.Memory(1, 60) } {
+            let options = Options { behind_proxy: true }
+            assert call_with(options, from("9.9.9.9, 1.1.1.1"))?.status == 200
+            assert call_with(options, from("8.8.8.8, 1.1.1.1"))?.status == 429
+        }
+    }
+}

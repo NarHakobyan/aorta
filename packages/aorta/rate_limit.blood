@@ -1,0 +1,56 @@
+/// Limiting how often one client may call one route.
+namespace aorta
+
+/// Counts requests. The application provides `RateLimiter.Memory`, `RateLimiter.Off`, or a layer of
+/// its own, for example to share the count between servers.
+pub shareable service RateLimiter {
+    /// Counts one request against `key`. Answers `.None` to let it through, or how many seconds to
+    /// wait before trying again.
+    fn wait_secs(key: str) -> Option<u64>
+}
+
+/// Lets every request through.
+pub layer RateLimiter.Off: RateLimiter {
+    fn wait_secs(_key: str) -> Option<u64> { .None }
+}
+
+/// How many clients and routes `RateLimiter.Memory` keeps track of at once. Past that it lets new
+/// ones through, so that a flood of addresses can't lock everyone else out.
+priv const MAX_TRACKED: u64 = 100_000
+
+/// Allows `requests` per `per_secs` seconds for each client on each route, counted in this process.
+pub layer RateLimiter.Memory(requests: u64, per_secs: u64): RateLimiter needs { std.sys.Clock } fails { ratelimit.Error } {
+    let buckets: std.sync.Shared<std.sync.Mutex<ratelimit.KeyedLimiter<str>>> = new_buckets(requests, per_secs)?
+
+    fn wait_secs(key: str) -> Option<u64> {
+        let now = std.sys.Clock.now()
+        let decision = std.sync.Shared.with_mutex(buckets, { mut b => b.check(key, now) ?? ratelimit.Decision.Allowed })
+        match decision {
+            .Allowed => .None
+            .Denied { retry_after_ns } => .Some(retry_after_ns / 1_000_000_000 + 1)
+            .ExceedsBurst => .Some(per_secs)
+        }
+    }
+}
+
+priv fn new_buckets(requests: u64, per_secs: u64) -> std.sync.Shared<std.sync.Mutex<ratelimit.KeyedLimiter<str>>> fails { ratelimit.Error } {
+    let rate = ratelimit.Rate.per_period(requests, per_secs * 1_000_000_000)?
+    let limiter = ratelimit.KeyedLimiter.new<str>(ratelimit.KeyedConfig { rate, burst: requests, max_keys: MAX_TRACKED })?
+    std.sync.Shared.new_mutex<ratelimit.KeyedLimiter<str>>(move limiter)
+}
+
+/// Who sent `req`, as far as this server can tell. The connection's own address isn't available, so
+/// without a trusted proxy in front all clients look the same.
+priv fn client_of(options: Options, req: http.Request) -> str {
+    if !options.behind_proxy { return "direct" }
+    // Each proxy appends the address it saw. Only the last one was written by our own proxy.
+    let hops = (req.header("X-Forwarded-For") ?? "").split(",")
+    let last = hops[hops.len() - 1].trim()
+    if last == "" { "direct" } else { last }
+}
+
+priv fn over_limit(options: Options, req: http.Request) -> Option<http.Response> needs { RateLimiter } {
+    let .Some(path) = req.route_pattern() else { return .None }
+    let .Some(secs) = RateLimiter.wait_secs("${client_of(options, req)} ${http.method_name(req.method())} $path") else { return .None }
+    .Some(http.Response.status_problem(429).with_header("Retry-After", "$secs"))
+}

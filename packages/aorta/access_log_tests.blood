@@ -1,0 +1,25 @@
+namespace aorta
+
+priv fn field(record: log.OwnedRecord, key: str) -> Option<log.OwnedValue> {
+    for f in record.fields {
+        if f.key == key { return .Some(f.value.clone()) }
+    }
+    .None
+}
+
+test "each request leaves one line in the access log, without its query string" {
+    let lines = log.Ring.Buffer.new(8)
+    defer lines.close()
+    provide { std.sys.Clock.Fixed, RateLimiter.Off, Authenticator.Spelled, App.Shop } {
+        provide { std.Log.Null, log.Ring(lines) } {
+            let _ = call_with(Options { behind_proxy: true }, http.TestReq.get("/orders?token=secret").header("X-Forwarded-For", "1.1.1.1"))?
+        }
+    }
+    let records = lines.snapshot()
+    assert records.len() == 1
+    assert field(records[0], "method") is .Some(.Str("GET"))
+    assert field(records[0], "path") is .Some(.Str("/orders"))
+    assert field(records[0], "status") is .Some(.Uint(401))
+    assert field(records[0], "client") is .Some(.Str("1.1.1.1"))
+    assert !records.any({ r => r.fields.any({ f => "$f".contains("secret") }) })
+}

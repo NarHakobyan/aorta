@@ -11,6 +11,15 @@ pub struct Options {
     pub workers: u64 = 4,
     /// How long open requests get to finish once the server is asked to stop.
     pub drain_ms: u64 = 5000,
+    /// Which other sites may call this one from a browser. `.None` allows none.
+    pub cors: Option<http.CorsConfig> = .None,
+    /// Compress long text responses for clients that accept gzip.
+    pub compress: bool = true,
+    /// Whether a proxy that sets `X-Forwarded-For` is in front. Only then can the server tell
+    /// clients apart, for [[RateLimiter]] and the access log.
+    pub behind_proxy: bool = false,
+    /// The `WWW-Authenticate` header of a 401, which says how to sign in.
+    pub challenge: str = "Bearer",
 }
 
 /// Serves the provided [[App]] behind its access rules until the process gets `SIGINT` or
@@ -19,7 +28,7 @@ pub struct Options {
 /// Fails with `std.sys.IoError` when the port can't be opened, with `http.RouteConflict` when two
 /// controllers claim the same route, with [[GuardError]] when the access rules don't match the
 /// routes, and with `http.WorkerLimitExceeded` when there are fewer threads than `workers`.
-pub fn serve(options: Options) needs { App, Authenticator, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, GuardError, http.WorkerLimitExceeded } {
+pub fn serve(options: Options) needs { App, Authenticator, RateLimiter, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, http.RouteConflict, GuardError, http.WorkerLimitExceeded } {
     let guards = App.guards()?
     let routes = learn_routes(guards)?
     let signals = std.sys.Signals.open([.Int, .Term])?
@@ -28,7 +37,7 @@ pub fn serve(options: Options) needs { App, Authenticator, std.tasks.Tasks, std.
     defer pool.release()
     let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: options.addr, port: options.port, drain_ms: options.drain_ms })?
     defer handle.release()
-    provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, Worker(guards), Front(guards, routes) } {
+    provide { http.SseHub.None, http.Ticker.None, http.PipeLane.None, Worker(guards, options), Front(guards, routes, options) } {
         scope {
             let running = fork { pool.run() }
             defer running.join_ok()
@@ -40,7 +49,12 @@ pub fn serve(options: Options) needs { App, Authenticator, std.tasks.Tasks, std.
 
 /// Sends `req` through the provided [[App]] and its access rules without a socket, for tests.
 pub fn call(req: http.TestReq) -> http.TestRes needs { App, Authenticator } fails { GuardError, http.RouteConflict } {
+    provide { RateLimiter.Off, std.Log.Null, std.sys.Clock.Fixed } { call_with(Options {}, req)? }
+}
+
+/// Like [[call]], with the server's `options`, rate limits and access log.
+pub fn call_with(options: Options, req: http.TestReq) -> http.TestRes needs { App, Authenticator, RateLimiter, std.Log, std.sys.Clock } fails { GuardError, http.RouteConflict } {
     let guards = App.guards()?
     let routes = learn_routes(guards)?
-    provide { Front(guards, routes) } { http.call_exchange(req) }
+    provide { Front(guards, routes, options) } { http.call_exchange(req) }
 }

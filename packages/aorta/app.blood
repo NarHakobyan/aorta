@@ -34,6 +34,7 @@ pub fn Call.run(mut c: Call) needs { http.App } {
         .Some(found) => {
             let req = move found
             c.answer = .Some(http.App.handle(mut req))
+            c.request = .Some(move req)
         }
         .None => {}
     }
@@ -88,14 +89,36 @@ priv fn route_id(router: http.Router, endpoint: http.EndpointContract) -> Option
     }
 }
 
-/// Answers `req`: applies its route's access rule, and runs the application if that allows it.
-priv fn answer(guards: Guards, mut req: http.Request) -> http.Response needs { App, Authenticator } {
-    if http.unmatched_response(req) is .Some(unmatched) { return unmatched }
+/// Answers `req` and records it in the access log.
+priv fn answer(guards: Guards, options: Options, mut req: http.Request) -> http.Response needs { App, Authenticator, RateLimiter, std.Log, std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    let res = finish(options, req, decide(guards, options, mut req))
+    let path = std.bytes.to_str(req.path()) ?? ""
+    let client = client_of(options, req)
+    let agent = req.header("User-Agent") ?? ""
+    std.Log.info("request", [
+        .Str("method", http.method_name(req.method())),
+        .Str("path", path),
+        .Uint("status", res.status.to_u64()),
+        .Uint("ms", (std.sys.Clock.now() - start) / 1_000_000),
+        .Str("client", client),
+        .Str("user_agent", agent),
+    ])
+    res
+}
+
+/// Applies everything that can refuse `req`, and runs the application if nothing does.
+priv fn decide(guards: Guards, options: Options, mut req: http.Request) -> http.Response needs { App, Authenticator, RateLimiter } {
+    if options.cors is .Some(cors) {
+        if req.cors_preflight(cors) is .Some(preflight) { return preflight }
+    }
+    if unmatched(req) is .Some(refusal) { return refusal }
+    if over_limit(options, req) is .Some(refusal) { return refusal }
     let .Some(rule) = rule_for(guards, req) else { return http.Response.status_problem(500) }
     let user = Authenticator.authenticate(req) catch { Unavailable {} => return http.Response.status_problem(503) }
     match verdict(rule, user) {
         .Allow => run_request(mut req, user)
-        .SignInFirst => http.Response.status_problem(401)
+        .SignInFirst => http.Response.status_problem(401).with_header("WWW-Authenticate", options.challenge)
         .Forbid => http.Response.status_problem(403)
     }
 }
@@ -104,24 +127,28 @@ priv fn run_request(mut req: http.Request, user: Option<User>) -> http.Response 
     let emptied = http.Request.from_wire(req.wire(), std.bytes.Bytes.new())
     let call = Call { builder: .None, request: .Some(std.mem.replace(mut req, move emptied)), user: user.clone(), answer: .None, conflict: .None }
     App.run(mut call)
+    match move std.mem.replace(mut call.request, Option<http.Request>.None) {
+        .Some(given_back) => { req = move given_back }
+        .None => {}
+    }
     std.mem.replace(mut call.answer, Option<http.Response>.None) ?? http.Response.status_problem(500)
 }
 
 /// The server's side of the application, on the thread that reads and writes connections. Every
 /// route goes to a worker, because a handler that waits for a database would stop the whole server
 /// here. Without workers, as in [[call]], it answers in place.
-priv layer Front(guards: Guards, routes: Vec<Route>): http.Exchange needs { App, Authenticator } {
+priv layer Front(guards: Guards, routes: Vec<Route>, options: Options): http.Exchange needs { App, Authenticator, RateLimiter, std.Log, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for r in routes { b.add(r.method, r.path, r.id, http.RoutePolicy { body_plan: .Worker { max_bytes: r.max_body } })? }
     }
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        .Reply(answer(guards, mut req))
+        .Reply(answer(guards, options, mut req))
     }
 }
 
 /// Answers requests on the worker threads.
-priv layer Worker(guards: Guards): http.WorkerHandler needs { App, Authenticator } {
+priv layer Worker(guards: Guards, options: Options): http.WorkerHandler needs { App, Authenticator, RateLimiter, std.Log, std.sys.Clock } {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        .Reply(answer(guards, mut req))
+        .Reply(answer(guards, options, mut req))
     }
 }

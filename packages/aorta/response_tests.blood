@@ -1,0 +1,120 @@
+namespace aorta
+
+// What every response gets, whichever route it comes from.
+
+@derive(http.Api, Guarded)
+service Shop {
+    @http.get(path: "/items/{id}")
+    @aorta.public
+    fn item(id: u64) -> str fails { std.NotFound }
+
+    @http.get(path: "/catalog")
+    @aorta.public
+    fn catalog() -> str
+
+    @http.get(path: "/orders")
+    @aorta.signed_in
+    fn orders() -> str
+
+    @http.get(path: "/page")
+    @aorta.public
+    fn page() -> http.Response
+}
+
+layer Shop.Fake: Shop {
+    fn item(id: u64) -> str fails { std.NotFound } { if id == 1 { "milk" } else { fail std.NotFound {} } }
+    fn catalog() -> str { std.text.join([ "milk" for _ in 0..500 ], ",") }
+    fn orders() -> str { "orders" }
+    fn page() -> http.Response {
+        http.Response.text(200, "<p>hi</p>").with_content_type("text/html").with_header("Content-Security-Policy", "default-src 'none'")
+    }
+}
+
+layer App.Shop: App {
+    fn guards() -> Guards fails { GuardError } { Guards.new(Shop.Http.contract(), Shop.access_rules())? }
+    fn run(mut call: Call) {
+        provide { CurrentUser.Of(call.user()), Shop.Fake, Shop.Http.App } { call.run() }
+    }
+}
+
+priv fn ask(options: Options, req: http.TestReq) -> http.TestRes fails { GuardError, http.RouteConflict } {
+    provide { Authenticator.Spelled, App.Shop, RateLimiter.Off, std.Log.Null, std.sys.Clock.Fixed } { call_with(options, req)? }
+}
+
+test "every error has the same JSON shape" {
+    let refused: Vec<(http.TestReq, u16)> = [
+        (http.TestReq.get("/nowhere"), 404),
+        (http.TestReq.delete("/catalog"), 405),
+        (http.TestReq.get("/orders"), 401),
+        (http.TestReq.get("/items/2"), 404),
+        (http.TestReq.get("/items/two"), 404),
+    ]
+    for (req, status) in refused {
+        let res = ask(Options {}, req)?
+        assert res.status == status
+        assert res.content_type() is .Some("application/problem+json")
+        assert res.json<http.ProblemDetails>()?.status == .Some(status)
+    }
+}
+
+test "405 says which methods the route has" {
+    assert ask(Options {}, http.TestReq.delete("/catalog"))?.header("Allow") is .Some("GET, HEAD")
+}
+
+test "401 says how to sign in" {
+    assert ask(Options {}, http.TestReq.get("/orders"))?.header("WWW-Authenticate") is .Some("Bearer")
+}
+
+test "responses carry security headers, errors included" {
+    for path in ["/catalog", "/nowhere"] {
+        let res = ask(Options {}, http.TestReq.get(path))?
+        assert res.header("X-Content-Type-Options") is .Some("nosniff")
+        assert res.header("X-Frame-Options") is .Some("SAMEORIGIN")
+        assert res.header("Referrer-Policy") is .Some("no-referrer")
+        assert res.header("Strict-Transport-Security") is .Some(_)
+        assert res.header("Content-Security-Policy") is .Some(_)
+    }
+}
+
+test "a handler's own header wins over the default one" {
+    assert ask(Options {}, http.TestReq.get("/page"))?.headers_all("Content-Security-Policy") == ["default-src 'none'"]
+}
+
+priv fn with_origin(move req: http.TestReq, origin: str) -> http.TestReq { req.header("Origin", origin) }
+
+priv fn site_only() -> Options {
+    Options { cors: .Some(http.CorsConfig { allow_origins: ["https://site.example"], allow_credentials: true }) }
+}
+
+test "a preflight request is answered before the route is looked up" {
+    let res = ask(site_only(), with_origin(http.TestReq.options("/orders"), "https://site.example").header("Access-Control-Request-Method", "GET"))?
+    assert res.status == 204
+    assert res.header("Access-Control-Allow-Origin") is .Some("https://site.example")
+    assert res.header("Access-Control-Allow-Methods") is .Some(_)
+}
+
+test "an allowed origin can read refusals too" {
+    let res = ask(site_only(), with_origin(http.TestReq.get("/orders"), "https://site.example"))?
+    assert res.status == 401
+    assert res.header("Access-Control-Allow-Origin") is .Some("https://site.example")
+}
+
+test "another origin gets no access" {
+    let res = ask(site_only(), with_origin(http.TestReq.get("/catalog"), "https://evil.example"))?
+    assert res.header("Access-Control-Allow-Origin") is .None
+}
+
+test "a long text response is compressed for a client that accepts it" {
+    let plain = ask(Options {}, http.TestReq.get("/catalog"))?
+    assert plain.header("Content-Encoding") is .None
+    let packed = ask(Options {}, http.TestReq.get("/catalog").header("Accept-Encoding", "br, gzip"))?
+    assert packed.header("Content-Encoding") is .Some("gzip")
+    assert packed.header("Vary") is .Some("Accept-Encoding")
+    assert std.compress.gzip.decompress(packed.body, 10_000)? == std.bytes.of_str(plain.body_text()?)
+}
+
+test "a short response or a refused encoding stays plain" {
+    assert ask(Options {}, http.TestReq.get("/items/1").header("Accept-Encoding", "gzip"))?.header("Content-Encoding") is .None
+    assert ask(Options {}, http.TestReq.get("/catalog").header("Accept-Encoding", "gzip;q=0"))?.header("Content-Encoding") is .None
+}
+

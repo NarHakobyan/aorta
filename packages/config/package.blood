@@ -1,0 +1,9 @@
+/// `aorta.config`: typed settings from a TOML file, `.env` and the environment.
+Package {
+    name: "aorta.config"
+    version: "0.1.0"
+    caps: [.Env, .Fs]
+    deps: [
+        Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }
+    ]
+}

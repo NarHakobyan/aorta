@@ -1,0 +1,66 @@
+/// What every response gets on its way out, whichever route it comes from.
+namespace aorta
+
+/// Headers every response carries unless its handler set its own. They match Helmet 8's defaults.
+priv const SECURITY_HEADERS: [(str, str); 12] = [
+    ("Content-Security-Policy", "default-src 'self';base-uri 'self';font-src 'self' https: data:;form-action 'self';frame-ancestors 'self';img-src 'self' data:;object-src 'none';script-src 'self';script-src-attr 'none';style-src 'self' https: 'unsafe-inline';upgrade-insecure-requests"),
+    ("Cross-Origin-Opener-Policy", "same-origin"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+    ("Origin-Agent-Cluster", "?1"),
+    ("Referrer-Policy", "no-referrer"),
+    ("Strict-Transport-Security", "max-age=31536000; includeSubDomains"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-DNS-Prefetch-Control", "off"),
+    ("X-Download-Options", "noopen"),
+    ("X-Frame-Options", "SAMEORIGIN"),
+    ("X-Permitted-Cross-Domain-Policies", "none"),
+    ("X-XSS-Protection", "0"),
+]
+
+/// Smaller bodies than this gain nothing from compression.
+priv const COMPRESS_FROM_BYTES: u64 = 1024
+
+priv fn finish(options: Options, req: http.Request, move res: http.Response) -> http.Response {
+    let out = res
+    if options.cors is .Some(cors) { req.apply_cors(mut out, cors) }
+    for (name, value) in SECURITY_HEADERS {
+        if out.header(name) is .None { out = (move out).with_added_header(name, value) }
+    }
+    if options.compress { compressed(req, move out) } else { out }
+}
+
+/// The 404 or 405 for a request that matched no route.
+priv fn unmatched(req: http.Request) -> Option<http.Response> {
+    let .Some(plain) = http.unmatched_response(req) else { return .None }
+    let res = http.Response.status_problem(plain.status)
+    .Some(match plain.header("Allow") {
+        .Some(allow) => res.with_header("Allow", allow)
+        .None => res
+    })
+}
+
+priv fn compressed(req: http.Request, move res: http.Response) -> http.Response {
+    if !is_text(res.content_type) || res.header("Content-Encoding") is .Some(_) || !accepts_gzip(req) { return res }
+    let packed: Vec<u8> = match res.body {
+        .Text(text) => if text.len() < COMPRESS_FROM_BYTES { return res } else { std.compress.gzip.compress(std.bytes.of_str(text)) }
+        .Bytes(bytes) => if bytes.len() < COMPRESS_FROM_BYTES { return res } else { std.compress.gzip.compress(bytes) }
+        .Empty | .SizedEmpty(_) => return res
+    }
+    let out = res
+    out.body = .Bytes(packed)
+    (move out).with_added_header("Content-Encoding", "gzip").with_added_header("Vary", "Accept-Encoding")
+}
+
+priv fn is_text(content_type: str) -> bool {
+    content_type == "" || content_type.starts_with("text/") || content_type.contains("json") || content_type.contains("javascript") || content_type.contains("xml")
+}
+
+priv fn accepts_gzip(req: http.Request) -> bool {
+    for offer in (req.header("Accept-Encoding") ?? "").split(",") {
+        let parts = offer.split(";")
+        if parts[0].trim() == "gzip" {
+            return !parts.any({ p => p.trim() == "q=0" || p.trim().starts_with("q=0.000") })
+        }
+    }
+    false
+}

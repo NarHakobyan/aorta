@@ -10,7 +10,7 @@ pub struct User {
 
 /// The application couldn't find out who a request comes from, for example because its database is
 /// down. The request is answered 503, so that an outage doesn't look like being signed out.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub struct Unavailable {}
 
 /// Decides which user, if any, a request comes from. The application supplies the layer.
