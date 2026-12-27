@@ -137,9 +137,9 @@ priv fn operation_of(d: Docs, endpoint: http.EndpointContract, rule: Rule) -> st
     if validated { responses.push(("422", refusal("Something in the request is wrong. `errors` has an entry for each field."))) }
     responses.push(("default", refusal("The request was refused or failed.")))
 
-    let first = endpoint.path.split("/").find({ step => step != "" && !step.starts_with("{") }) ?? "root"
+    let group = endpoint.path.split("/").find({ step => step != "" && !step.starts_with("{") && !is_version(step) }) ?? "root"
     let members: Vec<(str, std.json.Value)> = [
-        ("tags", json_list([json_text(first)])),
+        ("tags", json_list([json_text(group)])),
         ("operationId", json_text(operation_id(endpoint))),
     ]
     if endpoint.summary != "" { members.push(("summary", json_text(endpoint.summary))) }
@@ -149,6 +149,9 @@ priv fn operation_of(d: Docs, endpoint: http.EndpointContract, rule: Rule) -> st
     members.push(("responses", json_object(responses)))
     json_object(members)
 }
+
+/// `v1`, `v2` and so on, which say nothing about what a route is for.
+priv fn is_version(step: str) -> bool { step.len() > 1 && step.starts_with("v") && u64_of(step[1..step.len()].clone()) is .Some(_) }
 
 /// `get_users_id` for `GET /users/{id}`: unique, because method and path are.
 priv fn operation_id(endpoint: http.EndpointContract) -> str {

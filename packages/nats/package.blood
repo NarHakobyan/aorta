@@ -1,0 +1,6 @@
+/// `aorta.nats`: sends messages to other services through a NATS server.
+Package {
+    name: "aorta.nats"
+    version: "0.1.0"
+    caps: [.Clock, .Net, .Random]
+}

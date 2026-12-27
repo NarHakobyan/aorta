@@ -45,13 +45,13 @@ service Library {
     @aorta.public
     fn raw() -> http.Response
 
-    @http.get(path: "/page")
+    @http.get(path: "/v2/page")
     @aorta.public
     fn page() -> http.Response
 }
 
 priv fn docs() -> Docs {
-    Docs.new("Library", "v1").with<Shelf>().with<ShelfDraft>().with<Paging>().form<ShelfDraft>("POST /import", ["cover"]).answers<Shelf>("GET /raw").answers_as("GET /page", "text/html")
+    Docs.new("Library", "v1").with<Shelf>().with<ShelfDraft>().with<Paging>().form<ShelfDraft>("POST /import", ["cover"]).answers<Shelf>("GET /raw").answers_as("GET /v2/page", "text/html")
 }
 
 priv fn document() -> std.json.Value fails { Undocumented, std.json.Bad } {
@@ -106,7 +106,8 @@ test "each route says what it takes, what it answers and who may call it" {
     assert !at(doc, "${add}responses>422").starts_with("nothing")
     assert at(doc, "paths>/import>post>requestBody>content>multipart/form-data>schema").contains(r#""cover":{"type":"string","format":"binary"}"#)
     assert at(doc, "paths>/import>post>responses>204>description") == r#""Done, with an empty body.""#
-    assert at(doc, "paths>/page>get>responses>200>content") == r#"{"text/html":{}}"#
+    assert at(doc, "paths>/v2/page>get>tags") == r#"["page"]"#
+    assert at(doc, "paths>/v2/page>get>responses>200>content") == r#"{"text/html":{}}"#
     assert at(doc, "paths>/raw>get>responses>200>content>application/json>schema") == r##"{"$ref":"#/components/schemas/Shelf"}"##
 }
 
