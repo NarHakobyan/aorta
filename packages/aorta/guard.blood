@@ -25,6 +25,17 @@ priv fn Guards.rule_for(g: Guards, req: http.Request) -> Option<Rule> {
     g.rules.lookup(route_key(req.method(), path))
 }
 
+priv enum Verdict { Allow, SignInFirst, Forbid }
+
+priv fn verdict(rule: Rule, user: Option<User>) -> Verdict {
+    if rule is .Public { return .Allow }
+    let .Some(someone) = user else { return .SignInFirst }
+    match rule {
+        .Public | .SignedIn => .Allow
+        .AnyRole { roles } => if roles.any({ role => someone.roles.contains(role) }) { .Allow } else { .Forbid }
+    }
+}
+
 /// An application: its routes, its access rules, and how to run one request for one user.
 pub service App {
     /// Registers the root controller's routes.
@@ -45,12 +56,10 @@ priv layer Guard(guards: Guards): http.App needs { App, Authenticator } {
         if http.unmatched_response(req) is .Some(answer) { return answer }
         let .Some(rule) = guards.rule_for(req) else { return http.Response.status_problem(500) }
         let user = Authenticator.authenticate(req)
-        match rule {
-            .Public => {}
-            .SignedIn => {
-                if user is .None { return http.Response.status_problem(401) }
-            }
+        match verdict(rule, user) {
+            .Allow => App.handle(mut req, user)
+            .SignInFirst => http.Response.status_problem(401)
+            .Forbid => http.Response.status_problem(403)
         }
-        App.handle(mut req, user)
     }
 }

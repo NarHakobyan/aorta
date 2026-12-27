@@ -9,11 +9,16 @@ service Posts {
     @http.get(path: "/posts/{id}")
     @aorta.signed_in
     fn one(id: u64) -> str
+
+    @http.delete(path: "/posts/{id}")
+    @aorta.roles(any: "admin, editor")
+    fn remove(id: u64) -> str
 }
 
 layer Posts.Fake: Posts {
     fn list() -> str { "posts" }
     fn one(id: u64) -> str { "post $id" }
+    fn remove(id: u64) -> str { "removed $id" }
 }
 
 /// Reads `Authorization: Bearer <id>:<role>,<role>`.
@@ -46,5 +51,22 @@ test "a signed-in route refuses a request without a user" {
         assert refused.status == 401
         assert refused.content_type() is .Some("application/problem+json")
         assert call(http.TestReq.get("/posts/1").bearer("ada:"))?.status == 200
+    }
+}
+
+test "a role route lets in a user with any of its roles" {
+    provide { Authenticator.Spelled, App.Posts } {
+        assert call(http.TestReq.delete("/posts/1").bearer("ada:admin"))?.status == 200
+        assert call(http.TestReq.delete("/posts/1").bearer("bob:writer,editor"))?.status == 200
+    }
+}
+
+test "a role route refuses everyone else" {
+    provide { Authenticator.Spelled, App.Posts } {
+        assert call(http.TestReq.delete("/posts/1"))?.status == 401
+        let refused = call(http.TestReq.delete("/posts/1").bearer("cy:writer"))?
+        assert refused.status == 403
+        assert refused.content_type() is .Some("application/problem+json")
+        assert call(http.TestReq.delete("/posts/1").bearer("cy:administrator"))?.status == 403
     }
 }
