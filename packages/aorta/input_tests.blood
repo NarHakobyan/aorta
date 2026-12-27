@@ -136,3 +136,26 @@ test "phone numbers and links are recognised" {
     for good in ["ada@example.com", "a.b+c@sub.example.org"] { assert is_email(good) }
     for bad in ["", "ada", "@example.com", "ada@", "ada@example", "a..b@example.com", ".a@example.com", "a@b@example.com", "a b@example.com", "ada@-x.com"] { assert !is_email(bad) }
 }
+
+@derive(Input, Eq, Show)
+@aorta.Input(rename_all: "camelCase")
+struct Person {
+    pub first_name: str,
+    @aorta.Input(name: "tel")
+    pub phone_number: Option<str>,
+}
+
+test "fields can have other names on the wire, in errors too" {
+    let read = std.json.decode<Person>(r#"{"firstName":"Ada","tel":"1"}"#)?
+    assert read == Person { first_name: "Ada", phone_number: .Some("1") }
+    assert std.json.encode(read) == r#"{"firstName":"Ada","tel":"1"}"#
+    let problem: str = try { let _ = std.json.decode<Person>(r#"{"first_name":"Ada"}"#)?; "" } catch { std.json.Bad { expected, .. } => expected }
+    assert problem.contains(r#""field":"firstName""#)
+    assert problem.contains(r#""field":"first_name""#)
+}
+
+test "an id in a path is a UUID" {
+    let id = http.ParamValue.from_param<Id>("0198f0a2-7c1b-7d3e-8f00-000000000001")?
+    assert id.text() == "0198f0a2-7c1b-7d3e-8f00-000000000001"
+    assert (try http.ParamValue.from_param<Id>("7")).is_err()
+}

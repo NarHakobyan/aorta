@@ -1,0 +1,23 @@
+/// Ids that can stand in a path.
+namespace aorta
+
+/// A UUID in a path or a body. `Id.new` makes one that sorts by the time it was made (version 7).
+@derive(Copy, Eq, Show)
+pub struct Id { priv uuid: std.Uuid }
+
+pub fn Id.new() -> Id needs { std.sys.Random, std.sys.Clock } fails { std.os.Errno } { Id { uuid: std.Uuid.v7()? } }
+
+/// Reads `0198f0a2-7c1b-7d3e-8f00-000000000001`.
+pub fn Id.parse(text: str) -> Option<Id> { (try std.Uuid.parse(text)).ok().map({ move uuid => Id { uuid } }) }
+
+pub fn Id.text(id: Id) -> str { id.uuid.text() }
+
+impl http.ParamValue for Id {
+    fn from_param(value: str) -> Id fails { http.ParamError } { Id.parse(value) ?? fail http.ParamError.InvalidValue { text: value.clone(), expected: "UUID" } }
+    fn write_param(value: Id, mut out: str) { out.push(value.text()) }
+}
+
+impl Input for Id {
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<Id> { std.Uuid.read(raw, mut errors).map({ move uuid => Id { uuid } }) }
+    fn write(value: Id) -> std.json.Value { .Str { value: value.text() } }
+}

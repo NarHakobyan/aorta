@@ -3,8 +3,10 @@ namespace aorta
 
 /// How to read one field: `@aorta.Input(lower: true)`. Text always loses the spaces around it.
 pub struct Input.Attrs {
-    /// On an enum's variant: how clients spell it. The variant's own name if empty.
+    /// How clients spell this field, or this variant of an enum, if not like its name here.
     pub name: str = "",
+    /// On the struct itself: `"camelCase"` spells `first_name` as `firstName` for clients.
+    pub rename_all: str = "",
     /// Turns text into lower case.
     pub lower: bool = false,
     /// Drops spaces, dashes, dots and brackets, as people write them in phone numbers.

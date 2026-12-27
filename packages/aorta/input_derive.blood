@@ -4,6 +4,8 @@ namespace aorta
 /// One field of the struct being derived.
 priv struct Planned {
     name: str,
+    /// Its name for clients.
+    wire: str,
     /// The type to read it as: a refined type's base.
     read_as: std.meta.Ty,
     refined: Option<std.meta.Refined>,
@@ -62,13 +64,14 @@ priv fn helper_call(s: std.meta.Schema, mut b: std.meta.Builder, helper: str, ty
     std.meta.push_expr(mut b, .Call { callee: std.meta.declared_use(s, "aorta.internal.$helper")?, type_args: type_args.clone(), has_member: false, member: "", args: args.clone() })
 }
 
-priv fn planned(s: std.meta.Schema, f: std.meta.Field) -> Planned fails { std.meta.Refused } {
+priv fn planned(s: std.meta.Schema, f: std.meta.Field, rename_all: str) -> Planned fails { std.meta.Refused } {
+    let wire = std.meta.attr_str(f.attrs, "name", if rename_all == "camelCase" { camel(f.name) } else { f.name })?
     let has_default = !(f.default is .Required)
     match f.refined {
-        .None => Planned { name: f.name.clone(), read_as: f.ty, refined: .None, own_type: s.target, message: "", how: f.attrs.clone(), has_default }
+        .None => Planned { name: f.name.clone(), wire, read_as: f.ty, refined: .None, own_type: s.target, message: "", how: f.attrs.clone(), has_default }
         .Some(r) => {
             let .Named { def, .. } = s.types[f.ty.id] else { fail std.meta.Refused { field: f.name.clone(), reason: "can't find the refined type of this field" } }
-            Planned { name: f.name.clone(), read_as: r.base, refined: .Some(r.clone()), own_type: def, message: must_be(s, f, r)?, how: f.attrs.clone(), has_default }
+            Planned { name: f.name.clone(), wire, read_as: r.base, refined: .Some(r.clone()), own_type: def, message: must_be(s, f, r)?, how: f.attrs.clone(), has_default }
         }
     }
 }
@@ -86,6 +89,19 @@ priv fn must_be(s: std.meta.Schema, f: std.meta.Field, r: std.meta.Refined) -> s
         "aorta.TmpKey" => "must be the key of a temporary upload, starting with tmp/"
         _ => "must be a valid ${snake(r.name).replace("_", " ")}"
     }
+}
+
+/// `first_name` as `firstName`.
+priv fn camel(name: str) -> str {
+    let words = name.split("_")
+    let out: str = ""
+    for i in 0..words.len() {
+        if i == 0 || words[i] == "" { out.push(words[i]) } else {
+            out.push(std.text.upper(words[i][0..1]))
+            out.push(words[i][1..words[i].len()])
+        }
+    }
+    out
 }
 
 /// `PhoneNumber` as `phone_number`.
@@ -109,14 +125,16 @@ priv fn how_expr(s: std.meta.Schema, mut b: std.meta.Builder, field: str, refine
         inits.push(std.meta.FieldInit { name: key.clone(), value: std.meta.push_expr(mut b, .Bool { value: on }) })
     }
     if std.meta.has_attr(how, "must")? && refined is .None { fail std.meta.Refused { field: field.clone(), reason: "`must` describes the rule of a refined type, and this field has none" } }
-    if std.meta.has_attr(how, "name")? { fail std.meta.Refused { field: field.clone(), reason: "`name` is for an enum's variants" } }
+    if std.meta.has_attr(how, "rename_all")? { fail std.meta.Refused { field: field.clone(), reason: "`rename_all` goes on the struct, not on a field" } }
     std.meta.quote_record(mut b, std.meta.declared_use(s, "aorta.Input.Attrs")?, inits)
 }
 
 priv fn struct_bodies(s: std.meta.Schema, mut b: std.meta.Builder, fields: Vec<std.meta.Field>) -> (std.meta.Expr, std.meta.Expr) fails { std.meta.Refused } {
     let plans: Vec<Planned> = []
-    for f in fields { plans.push(planned(s, f)?) }
-    let names = std.text.join([p.name.clone() for p in plans], ",")
+    let rename_all = std.meta.attr_str(std.meta.def_attrs(s, s.target), "rename_all", "")?
+    if rename_all != "" && rename_all != "camelCase" { fail std.meta.Refused { field: "", reason: "`rename_all` can only be \"camelCase\"" } }
+    for f in fields { plans.push(planned(s, f, rename_all)?) }
+    let names = std.text.join([p.wire.clone() for p in plans], ",")
     let option = std.meta.declared_use(s, "std.Option")?
     let steps: Vec<std.meta.Step> = []
     let raw = std.meta.param(mut b, 0)
@@ -127,7 +145,7 @@ priv fn struct_bodies(s: std.meta.Schema, mut b: std.meta.Builder, fields: Vec<s
     for i in 0..plans.len() {
         let p = plans[i]
         let object = std.meta.local(mut b, "object")
-        let name = std.meta.str_lit(mut b, p.name)
+        let name = std.meta.str_lit(mut b, p.wire)
         let how = how_expr(s, mut b, p.name, p.refined, p.how)?
         let helper = if p.has_default { "field_if_there" } else { "field" }
         let read = helper_call(s, mut b, helper, [p.read_as], [lent(object), lent(name), lent(how), std.meta.inout_arg(errors)])?
