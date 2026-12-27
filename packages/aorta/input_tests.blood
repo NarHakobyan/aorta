@@ -137,18 +137,21 @@ test "phone numbers and links are recognised" {
     for bad in ["", "ada", "@example.com", "ada@", "ada@example", "a..b@example.com", ".a@example.com", "a@b@example.com", "a b@example.com", "ada@-x.com"] { assert !is_email(bad) }
 }
 
-@derive(Input, Eq, Show)
+@derive(Input)
 @aorta.Input(rename_all: "camelCase")
 struct Person {
     pub first_name: str,
-    @aorta.Input(name: "tel")
-    pub phone_number: Option<str>,
+    @aorta.Input(name: "tel", compact: true)
+    pub phone_number: Option<Phone>,
 }
 
 test "fields can have other names on the wire, in errors too" {
-    let read = std.json.decode<Person>(r#"{"firstName":"Ada","tel":"1"}"#)?
-    assert read == Person { first_name: "Ada", phone_number: .Some("1") }
-    assert std.json.encode(read) == r#"{"firstName":"Ada","tel":"1"}"#
+    let read = std.json.decode<Person>(r#"{"firstName":"Ada","tel":"+374 (91) 23-45-67"}"#)?
+    assert read.first_name == "Ada"
+    assert std.json.encode(read) == r#"{"firstName":"Ada","tel":"+37491234567"}"#
+    assert std.json.decode<Person>(r#"{"firstName":"Ada"}"#)?.phone_number is .None
+    let bad: str = try { let _ = std.json.decode<Person>(r#"{"firstName":"Ada","tel":"12"}"#)?; "" } catch { std.json.Bad { expected, .. } => expected }
+    assert bad.contains(r#""code":"phone""#)
     let problem: str = try { let _ = std.json.decode<Person>(r#"{"first_name":"Ada"}"#)?; "" } catch { std.json.Bad { expected, .. } => expected }
     assert problem.contains(r#""field":"firstName""#)
     assert problem.contains(r#""field":"first_name""#)

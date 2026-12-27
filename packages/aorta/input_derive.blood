@@ -11,6 +11,8 @@ priv struct Planned {
     refined: Option<std.meta.Refined>,
     /// The refined type itself.
     own_type: std.meta.Def,
+    /// Whether the field is an `Option` of the refined type.
+    optional: bool,
     message: str,
     how: Vec<std.meta.AttrArg>,
     has_default: bool,
@@ -67,21 +69,26 @@ priv fn helper_call(s: std.meta.Schema, mut b: std.meta.Builder, helper: str, ty
 priv fn planned(s: std.meta.Schema, f: std.meta.Field, rename_all: str) -> Planned fails { std.meta.Refused } {
     let wire = std.meta.attr_str(f.attrs, "name", if rename_all == "camelCase" { camel(f.name) } else { f.name })?
     let has_default = !(f.default is .Required)
-    match f.refined {
-        .None => Planned { name: f.name.clone(), wire, read_as: f.ty, refined: .None, own_type: s.target, message: "", how: f.attrs.clone(), has_default }
-        .Some(r) => {
-            let .Named { def, .. } = s.types[f.ty.id] else { fail std.meta.Refused { field: f.name.clone(), reason: "can't find the refined type of this field" } }
-            Planned { name: f.name.clone(), wire, read_as: r.base, refined: .Some(r.clone()), own_type: def, message: must_be(s, f, r)?, how: f.attrs.clone(), has_default }
+    let how = f.attrs.clone()
+    if f.refined is .Some(r) {
+        let .Named { def, .. } = s.types[f.ty.id] else { fail std.meta.Refused { field: f.name.clone(), reason: "can't find the refined type of this field" } }
+        return Planned { name: f.name.clone(), wire, read_as: r.base, refined: .Some(r.clone()), own_type: def, optional: false, message: must_be(s, f, def, r)?, how, has_default }
+    }
+    if std.meta.instance_item(s, f.ty, "std.Option") is .Some(inner) {
+        if s.types[inner.id] is .Named { def, .. } {
+            if std.meta.def_info(s, def).shape is .Refined { refined: r } {
+                return Planned { name: f.name.clone(), wire, read_as: r.base, refined: .Some(r.clone()), own_type: def, optional: true, message: must_be(s, f, def, r)?, how, has_default }
+            }
         }
     }
+    Planned { name: f.name.clone(), wire, read_as: f.ty, refined: .None, own_type: s.target, optional: false, message: "", how, has_default }
 }
 
 /// What a client is told when the rule of a refined type is broken.
-priv fn must_be(s: std.meta.Schema, f: std.meta.Field, r: std.meta.Refined) -> str fails { std.meta.Refused } {
+priv fn must_be(s: std.meta.Schema, f: std.meta.Field, own_type: std.meta.Def, r: std.meta.Refined) -> str fails { std.meta.Refused } {
     let written = std.meta.attr_str(f.attrs, "must", "")?
     if written != "" { return "must $written" }
-    let path: str = match s.types[f.ty.id] { .Named { def, .. } => std.meta.def_info(s, def).path, _ => "" }
-    match path {
+    match std.meta.def_info(s, own_type).path {
         "aorta.Email" => "must be an email address"
         "aorta.Password" => "must be at least 6 letters, digits or the characters !#$%&*@^"
         "aorta.Phone" => "must be a phone number with its country code, such as +37491234567"
@@ -148,14 +155,15 @@ priv fn struct_bodies(s: std.meta.Schema, mut b: std.meta.Builder, fields: Vec<s
         let name = std.meta.str_lit(mut b, p.wire)
         let how = how_expr(s, mut b, p.name, p.refined, p.how)?
         let helper = if p.has_default { "field_if_there" } else { "field" }
-        let read = helper_call(s, mut b, helper, [p.read_as], [lent(object), lent(name), lent(how), std.meta.inout_arg(errors)])?
+        let read_as = whole_type(mut b, option, p)
+        let read = helper_call(s, mut b, helper, [read_as], [lent(object), lent(name), lent(how), std.meta.inout_arg(errors)])?
         if p.refined is .Some(r) {
             let holds = std.meta.push_expr(mut b, .Def { target: r.holds })
             let code = std.meta.str_lit(mut b, snake(r.name))
             let message = std.meta.str_lit(mut b, p.message)
-            read = helper_call(s, mut b, "holding", [p.read_as], [owned(read), lent(holds), lent(object), lent(name), lent(code), lent(message), std.meta.inout_arg(errors)])?
+            read = helper_call(s, mut b, if p.optional { "holding_if_some" } else { "holding" }, [p.read_as], [owned(read), lent(holds), lent(object), lent(name), lent(code), lent(message), std.meta.inout_arg(errors)])?
         }
-        let ty = std.meta.push_ty(mut b, .Named { def: option, args: [p.read_as] })
+        let ty = std.meta.push_ty(mut b, .Named { def: option, args: [read_as] })
         steps.push(.Let { name: std.meta.numbered("field_", i), ty, value: read })
     }
     // Everything was read. Build the struct only if nothing was wrong.
@@ -163,7 +171,7 @@ priv fn struct_bodies(s: std.meta.Schema, mut b: std.meta.Builder, fields: Vec<s
     for i in 0..plans.len() {
         if !plans[i].has_default {
             let found = std.meta.local(mut b, std.meta.numbered("field_", i))
-            inits.push(std.meta.FieldInit { name: plans[i].name.clone(), value: taken_value(s, mut b, plans[i], found)? })
+            inits.push(std.meta.FieldInit { name: plans[i].name.clone(), value: taken_value(s, mut b, option, plans[i], found)? })
         }
     }
     let me = std.meta.named_ty(mut b, s.target)
@@ -173,8 +181,9 @@ priv fn struct_bodies(s: std.meta.Schema, mut b: std.meta.Builder, fields: Vec<s
             let made_local = std.meta.local(mut b, "made")
             let slot = std.meta.field_expr(mut b, made_local, plans[i].name)
             let found = std.meta.local(mut b, std.meta.numbered("field_", i))
-            let there = helper_call(s, mut b, "there", [plans[i].read_as], [lent(found)])?
-            let value = taken_value(s, mut b, plans[i], found)?
+            let read_as = whole_type(mut b, option, plans[i])
+            let there = helper_call(s, mut b, "there", [read_as], [lent(found)])?
+            let value = taken_value(s, mut b, option, plans[i], found)?
             let assign = std.meta.push_expr(mut b, .Assign { place: slot, value })
             made.push(.Do { expr: std.meta.if_expr(mut b, there, assign, std.meta.unit(mut b)) })
         }
@@ -192,21 +201,44 @@ priv fn struct_bodies(s: std.meta.Schema, mut b: std.meta.Builder, fields: Vec<s
     let parts: Vec<std.meta.ListItem> = []
     for p in plans {
         let part = std.meta.field_expr(mut b, value, p.name)
-        parts.push(.Value { expr: helper_call(s, mut b, "written", [p.read_as], [lent(part)])? })
+        if p.optional {
+            let bound = std.meta.push_pat(mut b, .Bind { name: "inner" })
+            let some = std.meta.push_pat(mut b, .Variant { ty: option, variant: "Some", fields: [std.meta.PatField { name: "value", pat: bound }] })
+            let other = std.meta.push_pat(mut b, .Wildcard)
+            let inner = std.meta.local(mut b, "inner")
+            let written_inner = helper_call(s, mut b, "written", [p.read_as], [lent(inner)])?
+            let nothing = helper_call(s, mut b, "nothing", [], [])?
+            let arms: Vec<std.meta.MatchArm> = [std.meta.arm(mut b, some, written_inner), std.meta.arm(mut b, other, nothing)]
+            parts.push(.Value { expr: std.meta.push_expr(mut b, .Match { scrutinee: part, arms }) })
+        } else {
+            parts.push(.Value { expr: helper_call(s, mut b, "written", [p.read_as], [lent(part)])? })
+        }
     }
     let list = std.meta.push_expr(mut b, .List { items: parts, clause: .None })
     let written = helper_call(s, mut b, "object_of", [], [lent(known), owned(list)])?
     (read_body, written)
 }
 
+/// What a field is read as: its base type, or an `Option` of it.
+priv fn whole_type(mut b: std.meta.Builder, option: std.meta.Def, p: Planned) -> std.meta.Ty {
+    if p.optional { std.meta.push_ty(mut b, .Named { def: option, args: [p.read_as] }) } else { p.read_as }
+}
+
 /// The value of a field that was read without errors, as the field's own type.
-priv fn taken_value(s: std.meta.Schema, mut b: std.meta.Builder, p: Planned, found: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
-    let base = helper_call(s, mut b, "taken", [p.read_as], [owned(found)])?
-    match p.refined {
-        .None => base
-        // Checks the rule once more, which can't fail after `holding`.
-        .Some(_) => std.meta.push_expr(mut b, .Call { callee: p.own_type, type_args: [], has_member: false, member: "", args: [lent(base)] })
-    }
+priv fn taken_value(s: std.meta.Schema, mut b: std.meta.Builder, option: std.meta.Def, p: Planned, found: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
+    if p.refined is .None { return helper_call(s, mut b, "taken", [p.read_as], [owned(found)])? }
+    // Building a refined value checks its rule once more, which can't fail after `holding`.
+    if !p.optional { return refined_value(mut b, p, helper_call(s, mut b, "taken", [p.read_as], [owned(found)])?) }
+    let own = std.meta.named_ty(mut b, p.own_type)
+    let has = helper_call(s, mut b, "has_inner", [p.read_as], [lent(found)])?
+    let inner = refined_value(mut b, p, helper_call(s, mut b, "inner", [p.read_as], [owned(found)])?)
+    let some = std.meta.push_expr(mut b, .EnumInit { ty: option, type_args: [own], variant: "Some", fields: [std.meta.FieldInit { name: "value", value: inner }] })
+    let none = std.meta.push_expr(mut b, .EnumInit { ty: option, type_args: [own], variant: "None", fields: [] })
+    std.meta.if_expr(mut b, has, some, none)
+}
+
+priv fn refined_value(mut b: std.meta.Builder, p: Planned, base: std.meta.Expr) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Call { callee: p.own_type, type_args: [], has_member: false, member: "", args: [lent(base)] })
 }
 
 priv fn enum_bodies(s: std.meta.Schema, mut b: std.meta.Builder, variants: Vec<std.meta.Variant>) -> (std.meta.Expr, std.meta.Expr) fails { std.meta.Refused } {

@@ -33,8 +33,8 @@ pub struct Input.Attrs {
     uses: [
         Input.Attrs, std.Json, http.Query, std.Option, Raw, FieldErrors,
         aorta.internal.Object, aorta.internal.open, aorta.internal.closed_clean, aorta.internal.field, aorta.internal.field_if_there,
-        aorta.internal.holding, aorta.internal.taken, aorta.internal.there, aorta.internal.one_of,
-        aorta.internal.object_of, aorta.internal.written, aorta.internal.choice_of,
+        aorta.internal.holding, aorta.internal.holding_if_some, aorta.internal.has_inner, aorta.internal.inner, aorta.internal.taken, aorta.internal.there, aorta.internal.one_of,
+        aorta.internal.object_of, aorta.internal.nothing, aorta.internal.written, aorta.internal.choice_of,
         aorta.internal.to_json, aorta.internal.from_json, aorta.internal.absent, aorta.internal.from_query, aorta.internal.from_pairs, aorta.internal.write_query,
     ],
 )

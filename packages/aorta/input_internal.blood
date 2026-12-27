@@ -59,6 +59,19 @@ pub fn aorta.internal.holding<T>(move value: Option<T>, holds: fn(T) -> bool, ob
     }
 }
 
+/// Like `holding`, for a field that may be empty.
+pub fn aorta.internal.holding_if_some<T>(move value: Option<Option<T>>, holds: fn(T) -> bool, object: aorta.internal.Object, name: str, code: str, message: str, mut errors: aorta.FieldErrors) -> Option<Option<T>> {
+    match move value {
+        .Some(.Some(v)) => match move aorta.internal.holding<T>(.Some(move v), holds, object, name, code, message, mut errors) { .Some(kept) => .Some(.Some(move kept)), .None => .None }
+        .Some(.None) => .Some(.None)
+        .None => .None
+    }
+}
+
+pub fn aorta.internal.has_inner<T>(value: Option<Option<T>>) -> bool { value is .Some(.Some(_)) }
+
+pub fn aorta.internal.inner<T>(move value: Option<Option<T>>) -> T { aorta.internal.taken<T>(move value ?? .None) }
+
 /// Unwraps a field after `closed_clean` said there's nothing wrong. Traps if that wasn't so.
 pub fn aorta.internal.taken<T>(move value: Option<T>) -> T requires value.is_some() {
     match move value { .Some(v) => move v, .None => aorta.internal.taken<T>(.None) }
@@ -82,6 +95,8 @@ pub fn aorta.internal.object_of(names: str, move values: Vec<std.json.Value>) ->
     let keys = names.split(",")
     .Object { keys: move keys.items, values: move values.items }
 }
+
+pub fn aorta.internal.nothing() -> std.json.Value { .Null }
 
 pub fn aorta.internal.written<T: aorta.Input>(value: T) -> std.json.Value { T.write(value) }
 
