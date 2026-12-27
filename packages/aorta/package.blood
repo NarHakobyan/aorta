@@ -1,0 +1,9 @@
+/// `aorta`: a web framework over Blood's own `http` package.
+Package {
+    name: "aorta"
+    version: "0.1.0"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

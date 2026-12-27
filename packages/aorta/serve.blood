@@ -1,0 +1,10 @@
+/// Starting an `aorta` application.
+namespace aorta
+
+/// Serves the provided `http.App` on `127.0.0.1:port` until the process ends.
+///
+/// Fails with `std.sys.IoError` when the port can't be opened, and with `http.RouteConflict`
+/// when two controllers claim the same route.
+pub fn serve(port: u16) needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, http.RouteConflict } {
+    http.serve(port)?
+}

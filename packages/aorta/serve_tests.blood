@@ -1,0 +1,16 @@
+namespace aorta
+
+layer TestApp: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Get, "/", 0)? }
+    fn handle(mut _req: http.Request) -> http.Response { http.Response.text(200, "ok") }
+}
+
+test "a port already in use is reported, not trapped" {
+    provide { std.sys.Host, TestApp } {
+        let held = http.listen(0)?
+        defer { std.sys.Net.close(move held) ?? () }
+        let port = std.sys.Net.local_port(held)?
+        let refused = try { serve(port)?; false } catch { std.sys.IoError { .. } => true, _ => ? }
+        assert refused
+    }
+}
