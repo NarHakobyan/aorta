@@ -15,6 +15,8 @@ pub struct Input.Attrs {
     pub multiline: bool = false,
     /// Accepts empty text.
     pub blank: bool = false,
+    /// Keeps text exactly as it was sent, spaces around it included.
+    pub exact: bool = false,
     /// Finishes the sentence "must ..." when the field's refined type refuses a value.
     pub must: str = "",
 }
@@ -29,13 +31,15 @@ pub struct Input.Attrs {
 @deriver(
     derive_input,
     attrs: Input.Attrs,
-    outputs: ["default", "impl std.Json for {T}", "impl http.Query for {T}"],
+    outputs: ["default", "impl std.Json for {T}", "impl aorta.Schema for {T}", "impl http.Query for {T}"],
     uses: [
-        Input.Attrs, std.Json, http.Query, std.Option, Raw, FieldErrors,
+        Input.Attrs, Schema, std.Json, std.json.Value, http.Query, std.Option, Raw, FieldErrors,
         aorta.internal.Object, aorta.internal.open, aorta.internal.closed_clean, aorta.internal.field, aorta.internal.field_if_there,
         aorta.internal.holding, aorta.internal.holding_if_some, aorta.internal.has_inner, aorta.internal.inner, aorta.internal.taken, aorta.internal.there, aorta.internal.one_of,
         aorta.internal.object_of, aorta.internal.nothing, aorta.internal.written, aorta.internal.choice_of,
         aorta.internal.to_json, aorta.internal.from_json, aorta.internal.absent, aorta.internal.from_query, aorta.internal.from_pairs, aorta.internal.write_query,
+        aorta.internal.schema_of, aorta.internal.not_blank, aorta.internal.rule_schema, aorta.internal.or_null,
+        aorta.internal.object_schema, aorta.internal.choice_schema, aorta.internal.is_new, aorta.internal.reference,
     ],
 )
 pub trait Input {
@@ -91,6 +95,7 @@ impl Input for str {
 }
 
 priv fn tidy(text: str, how: Input.Attrs) -> str {
+    if how.exact { return text.clone() }
     let out = text.trim()
     if how.compact {
         for mark in [" ", "-", ".", "(", ")"] { out = out.replace(mark, "") }
@@ -175,6 +180,24 @@ impl<T: Input> Input for Option<T> {
         }
     }
     fn write(value: Option<T>) -> std.json.Value { match value { .Some(v) => T.write(v), .None => .Null } }
+}
+
+impl<T: Input> Input for Map<str, T> {
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<Map<str, T>> {
+        let .Some(.Object { .. }) = raw.value else { wrong(raw, mut errors, "object", "must be an object"); return .None }
+        let before = errors.found.len()
+        let out: Map<str, T> = Map.new()
+        for (key, value) in members_of(raw.value ?? .Null) {
+            let one = Raw { value: .Some(value.clone()), at: "${raw.at}.$key", spelled: raw.spelled, how: raw.how.clone() }
+            match move T.read(one, mut errors) { .Some(v) => out.insert(key.clone(), move v), .None => {} }
+        }
+        if errors.found.len() == before { .Some(move out) } else { .None }
+    }
+    fn write(value: Map<str, T>) -> std.json.Value {
+        let members: Vec<(str, std.json.Value)> = []
+        value.for_each({ key, one => members.push((key.clone(), T.write(one))) })
+        json_object(members)
+    }
 }
 
 impl<T: Input> Input for Vec<T> {

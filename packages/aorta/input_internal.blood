@@ -21,11 +21,11 @@ pub fn aorta.internal.open(raw: aorta.Raw, mut errors: aorta.FieldErrors) -> aor
 pub fn aorta.internal.closed_clean(object: aorta.internal.Object, known: str, mut errors: aorta.FieldErrors) -> bool {
     if object.raw.value is .Some(.Object { keys, .. }) {
         let names = known.split(",")
-        for key in keys.view_of() {
+        if known != "*" { for key in keys.view_of() {
             // `?lang` belongs to the server, on any route: see `language_of`.
             if object.raw.spelled && key == "lang" { continue }
             if !names.contains(key) { add_error(mut errors, path(object.raw.at, key), "unknown", "isn't a known field") }
-        }
+        } }
     }
     errors.found.len() == object.before
 }
@@ -93,9 +93,19 @@ pub fn aorta.internal.one_of<T: std.Clone>(raw: aorta.Raw, names: Vec<str>, valu
     .None
 }
 
+/// A name that ends in `?` is left out when its value is null.
 pub fn aorta.internal.object_of(names: str, move values: Vec<std.json.Value>) -> std.json.Value {
-    let keys = names.split(",")
-    .Object { keys: move keys.items, values: move values.items }
+    let wires = names.split(",")
+    let members: Vec<(str, std.json.Value)> = []
+    for i in 0..values.len() {
+        let wire = wires[i]
+        if wire.ends_with("?") {
+            if !(values[i] is .Null) { members.push((wire[0..wire.len() - 1].clone(), values[i].clone())) }
+        } else {
+            members.push((wire.clone(), values[i].clone()))
+        }
+    }
+    json_object(members)
 }
 
 pub fn aorta.internal.nothing() -> std.json.Value { .Null }

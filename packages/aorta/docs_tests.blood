@@ -1,0 +1,118 @@
+namespace aorta
+
+@derive(Output, Eq, Show)
+@aorta.Output(rename_all: "camelCase")
+struct Shelf {
+    /// How many books fit.
+    pub book_count: u64,
+    pub label: Option<str>,
+    @aorta.Output(omit_none: true)
+    pub note: Option<str>,
+    pub colours: Vec<Colour>,
+    pub sizes: Map<str, u64>,
+}
+
+type Small = u64 where self >= 1 && self <= 9
+
+@derive(Input)
+@aorta.Input(rename_all: "camelCase")
+struct ShelfDraft {
+    pub book_count: Small,
+    pub contact: Email,
+    pub label: str = "",
+    pub owner: Option<Id>,
+}
+
+@derive(http.Api, Guarded)
+service Library {
+    /// Lists the shelves.
+    @http.get(path: "/shelves")
+    @http.query_struct(paging)
+    @aorta.public
+    fn list(paging: Paging) -> Vec<Shelf>
+
+    @http.post(path: "/shelves/{id}", status: 201)
+    @http.body(draft)
+    @aorta.roles(any: "admin, editor")
+    fn add(id: Id, draft: ShelfDraft) -> Shelf fails { Refused }
+
+    @http.post(path: "/import")
+    @http.request(req)
+    @aorta.signed_in
+    fn bulk(req: http.Request)
+
+    @http.get(path: "/raw")
+    @aorta.public
+    fn raw() -> http.Response
+}
+
+priv fn docs() -> Docs {
+    Docs.new("Library", "v1").with<Shelf>().with<ShelfDraft>().with<Paging>().form<ShelfDraft>("POST /import", ["cover"]).answers<Shelf>("GET /raw")
+}
+
+priv fn document() -> std.json.Value fails { Undocumented, std.json.Bad } {
+    std.json.Value.parse(docs().json(Library.Http.contract(), Library.access_rules())?)?
+}
+
+/// What's at `path`, whose steps are separated by `>`, as JSON.
+priv fn at(doc: std.json.Value, path: str) -> str {
+    let here = doc.clone()
+    for step in path.split(">") {
+        here = here.get(step) catch { NotFound {} => return "nothing at $step" }
+    }
+    here.encode()
+}
+
+test "responses are written the way their schema says" {
+    let shelf = Shelf { book_count: 2, label: .None, note: .None, colours: [.Red], sizes: Map.new() }
+    assert std.json.encode(shelf) == r#"{"bookCount":2,"label":null,"colours":["RED"],"sizes":{}}"#
+    assert std.json.decode<Shelf>(std.json.encode(shelf))? == shelf
+    assert std.json.decode<Shelf>(r#"{"bookCount":2,"label":" kept as is ","colours":[],"sizes":{"a":1},"later":true}"#)?.label == .Some(" kept as is ")
+}
+
+test "a schema says what a type looks like" {
+    let doc = document()?
+    let shelf = "components>schemas>Shelf>"
+    assert at(doc, "${shelf}required") == r#"["bookCount","label","colours","sizes"]"#
+    assert at(doc, "${shelf}properties>bookCount") == r#"{"type":"integer","minimum":0,"description":"How many books fit."}"#
+    assert at(doc, "${shelf}properties>label") == r#"{"type":["string","null"]}"#
+    assert at(doc, "${shelf}properties>colours") == r##"{"type":"array","items":{"$ref":"#/components/schemas/Colour"}}"##
+    assert at(doc, "${shelf}properties>sizes") == r#"{"type":"object","additionalProperties":{"type":"integer","minimum":0}}"#
+    assert at(doc, "components>schemas>Colour") == r#"{"type":"string","enum":["RED","BLUE"]}"#
+    let draft = "components>schemas>ShelfDraft>"
+    assert at(doc, "${draft}required") == r#"["bookCount","contact"]"#
+    assert at(doc, "${draft}properties>bookCount") == r#"{"type":"integer","minimum":1,"maximum":9}"#
+    assert at(doc, "${draft}properties>contact") == r#"{"type":"string","minLength":1,"format":"email"}"#
+    assert at(doc, "${draft}properties>owner") == r#"{"type":["string","null"],"format":"uuid"}"#
+}
+
+test "each route says what it takes, what it answers and who may call it" {
+    let doc = document()?
+    assert at(doc, "info>title") == r#""Library""#
+    let list = "paths>/shelves>get>"
+    assert at(doc, "${list}summary") == r#""Lists the shelves.""#
+    assert at(doc, "${list}security") == "[]"
+    assert at(doc, "${list}responses>200>content>application/json>schema") == r##"{"type":"array","items":{"$ref":"#/components/schemas/Shelf"}}"##
+    assert at(doc, "${list}parameters").contains(r#""name":"page","in":"query","required":false"#)
+    let add = "paths>/shelves/{id}>post>"
+    assert at(doc, "${add}parameters") == r#"[{"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}]"#
+    assert at(doc, "${add}requestBody>content>application/json>schema") == r##"{"$ref":"#/components/schemas/ShelfDraft"}"##
+    assert at(doc, "${add}security") == r#"[{"bearer":[]}]"#
+    assert at(doc, "${add}responses>403>description") == r#""Needs one of the roles admin, editor.""#
+    assert !at(doc, "${add}responses>422").starts_with("nothing")
+    assert at(doc, "paths>/import>post>requestBody>content>multipart/form-data>schema").contains(r#""cover":{"type":"string","format":"binary"}"#)
+    assert at(doc, "paths>/import>post>responses>204>description") == r#""Done, with an empty body.""#
+    assert at(doc, "paths>/raw>get>responses>200>content>application/json>schema") == r##"{"$ref":"#/components/schemas/Shelf"}"##
+}
+
+test "a type nobody described is an error, not a gap" {
+    let outcome = try Docs.new("Library", "v1").with<Paging>().json(Library.Http.contract(), Library.access_rules())
+    assert outcome is .Err(Undocumented { route: "GET /shelves", type_name: "Shelf" })
+}
+
+test "the page only runs its own script" {
+    let page = docs_page("Library", "/documentation-json")
+    let policy = page.header("Content-Security-Policy") ?? ""
+    assert policy.contains("script-src https://cdn.jsdelivr.net/npm/swagger-ui-dist@") && policy.contains("'sha256-")
+    assert !policy.contains("script-src 'unsafe-inline'")
+}
