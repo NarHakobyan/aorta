@@ -461,33 +461,50 @@ Compare in a test too, so that nobody forgets a migration. [blood-server](https:
 
 | TypeORM | Here |
 |---|---|
-| `@ManyToOne` and `@JoinColumn`, or the `@OneToOne` that has it | A `One` with `here` |
-| `@Column(() => Address)` | `embedded: true` |
-| `@Tree`, `@TreeParent`, `@TreeChildren` | `tree: true`, which only needs the parent's id |
 | `@PrimaryGeneratedColumn("uuid")` | `id: aorta.Id` |
 | `@PrimaryGeneratedColumn()` | `identity: true` on an `i32` or an `i64` |
 | Several `@PrimaryColumn`s | `pk: true` on each of the fields |
+| `@Column(() => Address)` | `embedded: true` |
+| `@CreateDateColumn`, `@UpdateDateColumn` | `created: true`, `updated: true` |
+| `@DeleteDateColumn`, `softDelete`, `restore` | `deleted: true`, `soft_delete`, `restore` |
+| `@VersionColumn` | `version: true`, and `expect` to compare it |
+| `transformer`, and columns of JSON or arrays | `impl aorta.orm.Column` for a type of your own |
+| `@ManyToOne` and `@JoinColumn`, or the `@OneToOne` that has it | A `One` with `here` |
 | `@OneToMany`, or the other `@OneToOne` | A `Many` or a `One` with `there` |
 | `@ManyToMany` and `@JoinTable` | A join entity, and a `Many` with `through` |
-| `leftJoinAndSelect` | `with`, or `with_query` for some of the rows |
+| `@Tree`, `@TreeParent`, `@TreeChildren` | `tree: true`, which only needs the parent's id |
+| `leftJoinAndSelect`, `relations` | `with`, or `with_query` for some of the rows or more relations |
 | `innerJoin` to filter by a relation | `has` |
-| `existsBy` | `exists` |
 | `select` in the find options | `excerpts`, which answers a struct of its own |
-| `setLock` | `lock` |
-| `stream` | `batches` |
-| `repository.upsert(entity, ["slug"])` | `upsert(row).on(slug)`, with an `overwrite` for each column to write |
-| `@DeleteDateColumn`, `softDelete` and `restore` | `deleted: true`, `soft_delete` and `restore` |
 | `withDeleted` | `with_deleted` |
-| `@VersionColumn` | `version: true`, and `expect` to compare it |
-| `increment`, `decrement` | `change(id).add(column, by)` |
+| `exists`, `setLock`, `stream` | `exists`, `lock`, `batches` |
 | `repository.save(entity)` | `insert`, or `change` with the columns to write |
+| `repository.upsert(entity, ["slug"])` | `upsert(row).on(slug)`, with an `overwrite` for each column to write |
+| `increment`, `decrement` | `change(id).add(column, by)` |
 | `TypeOrmModule.forRoot` | `provide { sql.pg.Pooled(pool) }` |
 | `@InjectRepository` | `needs { sql.Db }` |
 | `autoLoadEntities` | The list you give `compare` |
 | `transaction = false` in a migration | `outside_transaction: true` |
 | `migration:run --fake` | `mark_as_run` |
 
-There are no subscribers, cascades in the application, lazy relations, inheritance or `synchronize`. [Why entities don't track changes](docs/adr/0003-entities-dont-track-changes.md).
+This is for what applications on PostgreSQL commonly need, [not all of TypeORM](docs/adr/0007-cover-what-applications-need.md). These have no equivalent:
+
+| TypeORM | What to do instead |
+|---|---|
+| Tracking changes, `cascade`, `orphanedRowAction` | [Write what changes](docs/adr/0003-entities-dont-track-changes.md), in one transaction. `on_delete` works in the database |
+| Subscribers and listeners such as `@BeforeInsert` | Do it where the row is written, or [publish an event](#events) |
+| Lazy and eager relations | Say `with` in the query |
+| `@TableInheritance`, `@ChildEntity` | An embedded struct for shared fields, or an entity of their own with a `One` |
+| `synchronize` | `compare` writes a migration, and someone reads it |
+| `@ManyToMany` without an entity for the join table | A join entity |
+| Joins, grouping, aggregates, `DISTINCT`, common table expressions | `sql".."`, which can answer entities, excerpts and reports |
+| `@ViewEntity`, `@VirtualColumn` | Make the view in a migration, and read it with `sql".."` into a report |
+| `@Check`, `@Exclusion`, special indexes, computed columns, comments, collations, deferrable foreign keys | A handwritten migration. `compare` doesn't touch them |
+| Foreign keys of several columns, and relations to such a key | Give the entity an `id`, and a `unique_together` for the rest |
+| `select: false` | An excerpt without the column |
+| Isolation levels | `sql.pg.Pg.begin_with`, and `sql.InTx` with what it answers |
+| Tables in another schema | `sql".."` |
+| A cache for query results, replicas, other databases | Nothing yet |
 
 ## Events
 
