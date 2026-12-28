@@ -255,9 +255,30 @@ pub fn Query.order<E: Entity, T, F>(
     column: Col<E, T, F>,
     direction: sql.Dir,
 ) -> Query<E> {
-    let sorted = column_of(E.table_name(), column.name)
-    q.orders.push(match direction { .Asc => sql"$sorted ASC", .Desc => sql"$sorted DESC" })
+    q.order_sql(sql"${column_of(E.table_name(), column.name)} ${in_direction(direction)}")
+}
+
+/// Sorts by a column of the one row that `relation` leads to:
+/// `.order_by(Post.r().author, User.c().email, .Asc)`. Rows without one count as `NULL`.
+pub fn Query.order_by<E: Entity, R: Entity, T, F>(
+    move q: Query<E>,
+    relation: Rel<E, R, One<R>>,
+    column: Col<R, T, F>,
+    direction: sql.Dir,
+) -> Query<E> {
+    // Both can be the same table, so the other one needs a name of its own.
+    let there = "aorta_there"
+    q.order_sql(sql"(SELECT ${column_of(there, column.name)} FROM ${sql.ident(R.table_name())} AS ${sql.ident(there)} WHERE ${column_of(there, relation.theirs)} = ${column_of(E.table_name(), relation.mine)}) ${in_direction(direction)}")
+}
+
+/// Sorts by `how`, which is SQL: `.order_sql(sql"lower(slug) DESC NULLS LAST")`.
+pub fn Query.order_sql<E: Entity>(move q: Query<E>, how: sql.Query) -> Query<E> {
+    q.orders.push(how.clone())
     q
+}
+
+priv fn in_direction(direction: sql.Dir) -> sql.Query {
+    match direction { .Asc => sql"ASC", .Desc => sql"DESC" }
 }
 
 /// Answers at most `take` rows, after leaving out the first `skip`. Sort by something unique too,
@@ -290,6 +311,12 @@ pub fn Query.first<E: Entity + sql.Row>(q: Query<E>) -> Option<E>
 pub fn Query.count<E: Entity>(q: Query<E>) -> i64 needs { sql.Db } fails { sql.Error } {
     sql"SELECT count(*) FROM ${sql.ident(E.table_name())} ${sql.where_all(q.conditions)}"
         .scalar<i64>()?
+}
+
+/// Whether there is such a row, whatever the page.
+pub fn Query.exists<E: Entity>(q: Query<E>) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM ${sql.ident(E.table_name())} ${sql.where_all(q.conditions)})"
+        .scalar<bool>()?
 }
 
 priv fn found_by<E: Entity + sql.Row>(q: Query<E>, window: sql.Query) -> Vec<E>

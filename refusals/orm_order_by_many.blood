@@ -1,0 +1,19 @@
+// expect: expected another type, found `aorta.orm.Rel<program.User, program.Note, aorta.orm.Many<program.Note>>`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "users")
+struct User {
+    id: aorta.Id,
+    @aorta.orm.Entity(there: "user_id")
+    notes: aorta.orm.Many<Note>,
+}
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note {
+    id: aorta.Id,
+    user_id: aorta.Id,
+}
+
+fn users() -> aorta.orm.Query<User> { User.query().order_by(User.r().notes, Note.c().id, .Asc) }

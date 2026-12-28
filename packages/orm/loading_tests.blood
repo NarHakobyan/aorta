@@ -161,6 +161,26 @@ test "both ends of a relation can be the same table, however deep" {
     }
 }
 
+test "a relation's rows can be sorted by the rows they belong to" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script(ROWS)?
+
+            let posts = Post.query().order_by(Post.r().author, User.c().email, .Asc)
+            let users = User.query()
+                .order(User.c().id, .Asc)
+                .with_query(User.r().posts, posts.order(Post.c().views, .Desc).page(1, 0))
+                .all()?
+
+            assert slugs_of(users[0].posts) == .Some(["second"])
+        }
+    }
+}
+
 test "loading a relation again replaces what was asked before" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?

@@ -209,6 +209,69 @@ test "a page is a part of the rows, and counting ignores it" {
     }
 }
 
+test "a query can say whether there is any such row" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            assert !Post.query().exists()?
+
+            sql.exec_script(ROWS)?
+            assert Post.query().exists()?
+            assert Post.query().filter(first()).page(1, 5).exists()?
+            assert !Post.query().filter(Post.c().views.gt(100)).exists()?
+        }
+    }
+}
+
+test "rows can be sorted by the row they belong to, or by SQL" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script(ROWS)?
+
+            assert slugs(
+                Post.query()
+                    .order_by(Post.r().author, User.c().email, .Desc)
+                    .order(Post.c().views, .Desc)
+                    .all()?,
+            ) == ["third", "second", "first"]
+
+            // The other side can hold the key, and Bob and Cy have no settings at all.
+            assert [
+                u.id
+                for u in User.query()
+                    .order_by(User.r().settings, Settings.c().dark, .Asc)
+                    .order(User.c().id, .Desc)
+                    .all()?
+            ] == [id_of(1), id_of(3), id_of(2)]
+
+            // Both ends are one table here.
+            assert [
+                f.name.clone()
+                for f in Folder.query()
+                    .order_by(Folder.r().parent, Folder.c().name, .Asc)
+                    .order(Folder.c().name, .Desc)
+                    .all()?
+            ] == ["zebra", "apple", "root"]
+
+            assert slugs(
+                Post.query().order_sql(sql"length(slug) DESC").order(Post.c().views, .Desc).all()?,
+            ) == ["second", "third", "first"]
+
+            assert [
+                u.id
+                for u in User.query().order_sql(sql"email DESC NULLS LAST").all()?
+            ] == [id_of(2), id_of(1), id_of(3)]
+        }
+    }
+}
+
 test "only the relations asked for are loaded" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?

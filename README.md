@@ -233,7 +233,9 @@ let posts = Post.query()
     .all()?
 ```
 
-`c()` lists the columns and `r()` the relations, so a condition on another entity, or with a value of another type, doesn't compile. End a query with `all`, `first` or `count`. `aorta.orm.raw(sql"..")` is a condition written as SQL, and `sql".."` can answer entities too: `.query_as<Post>()`.
+`c()` lists the columns and `r()` the relations, so a condition on another entity, or with a value of another type, doesn't compile. End a query with `all`, `first`, `exists` or `count`. `aorta.orm.raw(sql"..")` is a condition written as SQL, and `sql".."` can answer entities too: `.query_as<Post>()`.
+
+`order_by(Post.r().user, User.c().email, .Asc)` sorts by a column of the row that a `One` leads to, and `order_sql(sql"lower(title) DESC NULLS LAST")` by anything else.
 
 A relation is `.None` until `with` loads it, which takes one more query however many rows there are. Those queries can see changes made in between, unless they run in a transaction that is isolated from them.
 
@@ -317,6 +319,7 @@ Compare in a test too, so that nobody forgets a migration. [blood-server](https:
 | `@ManyToMany` and `@JoinTable` | A join entity, and a `Many` with `through` |
 | `leftJoinAndSelect` | `with`, or `with_query` for some of the rows |
 | `innerJoin` to filter by a relation | `has` |
+| `existsBy` | `exists` |
 | `repository.save(entity)` | `insert`, or `change` with the columns to write |
 | `TypeOrmModule.forRoot` | `provide { sql.pg.Pooled(pool) }` |
 | `@InjectRepository` | `needs { sql.Db }` |
