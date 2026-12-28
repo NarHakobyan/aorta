@@ -1288,6 +1288,7 @@ priv fn relation_parts(
     let rel = std.meta.declared_use(s, "aorta.orm.Rel")?
     let new_rel = std.meta.declared_use(s, "aorta.orm.Rel.new")?
     let rel_through = std.meta.declared_use(s, "aorta.orm.Rel.through")?
+    let new_middle = std.meta.declared_use(s, "aorta.orm.Middle.new")?
     let wanted = std.meta.declared_use(s, "aorta.orm.internal.wanted")?
     let wanted_through = std.meta.declared_use(s, "aorta.orm.internal.wanted_through")?
     let many_through = std.meta.declared_use(s, "aorta.orm.internal.many_through")?
@@ -1342,11 +1343,10 @@ priv fn relation_parts(
                     $new_rel::<$me, $(r.other), $field_ty>($(r.field), $(r.mine), $(r.theirs))
                 }
                 .Some(j) => quote {
-                    $rel_through::<$me, $(j.entity), $(r.other), $field_ty>(
+                    $rel_through::<$me, $(r.other), $field_ty>(
                         $(r.field),
                         $(r.mine),
-                        $(j.from),
-                        $(j.to),
+                        $new_middle::<$(j.entity)>($(j.from), $(j.to)),
                         $(r.theirs),
                     )
                 }
@@ -1374,9 +1374,8 @@ priv fn relation_parts(
         let direct = match r.through {
             .None => quote { $wanted::<$(r.other)>($(r.theirs), $(r.order), $third, $fourth) }
             .Some(j) => quote {
-                $wanted_through::<$(j.entity), $(r.other)>(
-                    $(j.from),
-                    $(j.to),
+                $wanted_through::<$(r.other)>(
+                    $new_middle::<$(j.entity)>($(j.from), $(j.to)),
                     $(r.theirs),
                     $(r.order),
                     $third,

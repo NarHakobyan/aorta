@@ -213,6 +213,7 @@ pub fn aorta.orm.internal.delete_where<E: Entity>(condition: Condition<E>) -> i6
 
 /// Stands for the key and the condition of an entity without a `deleted` column, so that its rows
 /// can't be soft-deleted.
+@derive(Copy)
 pub struct NoDeletedColumn { priv nothing: () }
 
 /// For derived code: stands for what an entity can't do.
@@ -296,6 +297,7 @@ priv fn only_where(condition: sql.Query) -> sql.Query fails { sql.Error } {
 }
 
 /// Stands for the version of an entity that has none, so that nothing can be expected of it.
+@derive(Copy)
 pub struct NoVersion { priv nothing: () }
 
 /// What a row version can be.

@@ -2,6 +2,7 @@
 namespace aorta.orm
 
 /// Stands for the key of an entity that isn't a tree.
+@derive(Copy)
 pub struct NotATree { priv nothing: () }
 
 /// Which way to go from a row.

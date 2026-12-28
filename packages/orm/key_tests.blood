@@ -151,7 +151,7 @@ test "a table can get and lose a key of several columns" {
     }
 }
 
-@derive(Entity)
+@derive(Copy, Entity)
 @Entity(table: "invoices")
 struct Invoice {
     @Entity(identity: true)
@@ -160,7 +160,7 @@ struct Invoice {
     total: i32,
 }
 
-@derive(Entity)
+@derive(Copy, Entity)
 @Entity(table: "orders")
 struct Order {
     id: aorta.Id,
@@ -168,7 +168,7 @@ struct Order {
     number: i32,
 }
 
-@derive(Entity)
+@derive(Copy, Entity)
 @Entity(table: "marks")
 struct Mark {
     @Entity(identity: true)

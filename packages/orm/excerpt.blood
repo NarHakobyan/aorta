@@ -2,9 +2,11 @@
 namespace aorta.orm
 
 /// Says which entity an [[Excerpt]] is of. It holds nothing.
+@derive(Copy)
 pub struct Of<E> { pub nothing: () = () }
 
 /// The columns of `P`, which is an [[Excerpt]] of `E`: `PostCard.c()`.
+@derive(Copy)
 pub struct Chosen<E, P> { priv nothing: () }
 
 /// For derived code.

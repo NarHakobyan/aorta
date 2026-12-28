@@ -98,8 +98,8 @@ pub struct Entity.Attrs {
         "fn {T}.ancestors", "fn {T}.descendants", "fn {T}.tree",
     ],
     uses: [
-        Col, Col.new, Rel, Rel.new, Rel.through, Many, One, Query, Query.new, sql.Row, std.Vec,
-        std.Option,
+        Col, Col.new, Rel, Rel.new, Rel.through, Middle.new, Many, One, Query, Query.new,
+        sql.Row, std.Vec, std.Option,
         aorta.orm.internal.cell, aorta.orm.internal.stored, aorta.orm.internal.no_value,
         aorta.orm.internal.count, aorta.orm.internal.nothing_wanted,
         aorta.orm.internal.wanted, aorta.orm.internal.wanted_through,
@@ -257,25 +257,32 @@ pub fn aorta.orm.internal.wanted<R: Entity>(
     rows_from<R>(sql.ident(table), column_of(table, theirs), false, order, keys, which)
 }
 
-/// For derived code: finds the rows of `R` that rows of the join entity `M` connect to `keys`.
-/// `M` has the keys in `from`, and in `to` what `R` has in `theirs`.
-pub fn aorta.orm.internal.wanted_through<M: Entity, R: Entity>(
-    from: str,
-    to: str,
+/// For derived code: finds the rows of `R` that rows of a join entity connect to `keys`.
+pub fn aorta.orm.internal.wanted_through<R: Entity>(
+    middle: Middle,
     theirs: str,
     order: str,
     keys: Vec<sql.Val>,
     which: Which,
 ) -> sql.Query {
-    let join = M.table_name()
+    middle.reached<R>(theirs, order, keys, which)
+}
+
+priv fn Middle.reached<R: Entity>(
+    m: Middle,
+    theirs: str,
+    order: str,
+    keys: Vec<sql.Val>,
+    which: Which,
+) -> sql.Query {
     let table = R.table_name()
     let connected = sql.and_all([
-        sql"${column_of(join, to)} = ${column_of(table, theirs)}",
-        kept_in<M>(join),
+        sql"${column_of(m.table, m.to)} = ${column_of(table, theirs)}",
+        m.kept.clone(),
     ])
-    let joined = sql"${sql.ident(table)} JOIN ${sql.ident(join)} ON $connected"
+    let joined = sql"${sql.ident(table)} JOIN ${sql.ident(m.table)} ON $connected"
 
-    rows_from<R>(joined, column_of(join, from), true, order, keys, which)
+    rows_from<R>(joined, column_of(m.table, m.from), true, order, keys, which)
 }
 
 /// The rows of `R` in `from` whose `start` is one of `keys`. If `named`, each one says which key

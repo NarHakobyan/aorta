@@ -21,12 +21,18 @@ pub struct Rel<E, R, F> {
 
 /// The table of a join entity: `from` has what `E` has in `mine`, and `to` what `R` has in
 /// `theirs`.
-priv struct Middle {
-    table: str,
-    from: str,
-    to: str,
+pub struct Middle {
+    priv table: str,
+    priv from: str,
+    priv to: str,
     /// Leaves out its soft-deleted rows, or empty.
-    kept: sql.Query,
+    priv kept: sql.Query,
+}
+
+/// For derived code.
+pub fn Middle.new<M: Entity>(from: str, to: str) -> Middle {
+    let table = M.table_name()
+    Middle { table: table.clone(), from: from.clone(), to: to.clone(), kept: kept_in<M>(table) }
 }
 
 /// For derived code.
@@ -34,24 +40,18 @@ pub fn Rel.new<E: Entity, R: Entity, F>(name: str, mine: str, theirs: str) -> Re
     Rel { name: name.clone(), mine: mine.clone(), theirs: theirs.clone(), middle: .None }
 }
 
-/// For derived code: a relation over the join entity `M`.
-pub fn Rel.through<E: Entity, M: Entity, R: Entity, F>(
+/// For derived code: a relation over a join entity.
+pub fn Rel.through<E: Entity, R: Entity, F>(
     name: str,
     mine: str,
-    from: str,
-    to: str,
+    middle: Middle,
     theirs: str,
 ) -> Rel<E, R, F> {
     Rel {
         name: name.clone(),
         mine: mine.clone(),
         theirs: theirs.clone(),
-        middle: .Some(Middle {
-            table: M.table_name(),
-            from: from.clone(),
-            to: to.clone(),
-            kept: kept_in<M>(M.table_name()),
-        }),
+        middle: .Some(middle.clone()),
     }
 }
 

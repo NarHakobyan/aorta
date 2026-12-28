@@ -98,7 +98,7 @@ test "queries leave out soft-deleted rows, unless they're asked for" {
             assert batched == 1
 
             let all = Member.query().with_deleted()
-            assert emails(all.clone())? == ["ada@example.com", "bob@example.com"]
+            assert emails(all)? == ["ada@example.com", "bob@example.com"]
             assert all.count()? == 2
             assert emails(all.filter(Member.c().deleted_at.is_not_null()))? == ["ada@example.com"]
         }
