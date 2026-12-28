@@ -72,6 +72,10 @@ _Avoid_: Model, record
 A link from an entity to the rows of another that belong to it, or that it belongs to.
 _Avoid_: Association, reference
 
+**Join Entity**:
+An entity whose rows link the rows of two others, so that each side can have several of the other.
+_Avoid_: Pivot, junction table, join table
+
 **Migration**:
 One numbered change to a database's tables, and how to undo it.
 _Avoid_: Revision, schema change

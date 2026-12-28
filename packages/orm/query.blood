@@ -12,11 +12,36 @@ pub fn Col.new<E: Entity, T: Column, F: Column>(name: str) -> Col<E, T, F> {
 
 /// A relation from `E` to `R`: `Post.r().author`. `F` is the field's type, a `One<R>` or a
 /// `Many<R>`.
-pub struct Rel<E, R, F> { priv name: str, priv mine: str, priv theirs: str }
+pub struct Rel<E, R, F> {
+    priv name: str,
+    priv mine: str,
+    priv theirs: str,
+    priv middle: Option<Middle>,
+}
+
+/// The table of a join entity: `from` has what `E` has in `mine`, and `to` what `R` has in
+/// `theirs`.
+priv struct Middle { table: str, from: str, to: str }
 
 /// For derived code.
 pub fn Rel.new<E: Entity, R: Entity, F>(name: str, mine: str, theirs: str) -> Rel<E, R, F> {
-    Rel { name: name.clone(), mine: mine.clone(), theirs: theirs.clone() }
+    Rel { name: name.clone(), mine: mine.clone(), theirs: theirs.clone(), middle: .None }
+}
+
+/// For derived code: a relation over the join entity `M`.
+pub fn Rel.through<E: Entity, M: Entity, R: Entity, F>(
+    name: str,
+    mine: str,
+    from: str,
+    to: str,
+    theirs: str,
+) -> Rel<E, R, F> {
+    Rel {
+        name: name.clone(),
+        mine: mine.clone(),
+        theirs: theirs.clone(),
+        middle: .Some(Middle { table: M.table_name(), from: from.clone(), to: to.clone() }),
+    }
 }
 
 /// Something that holds for some rows of `E`. One that says nothing, such as [[when]] without a
@@ -118,9 +143,15 @@ priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"",
 /// Holds for rows related to a row for which `c` holds:
 /// `Post.r().author.has(User.c().email.eq(email))`.
 pub fn Rel.has<E: Entity, R: Entity, F>(r: Rel<E, R, F>, c: Condition<R>) -> Condition<E> {
-    Condition {
-        made: sql"${column_of(E.table_name(), r.mine)} IN (SELECT ${column_of(R.table_name(), r.theirs)} FROM ${sql.ident(R.table_name())} ${sql.where_clause(c.made)})",
+    let found =
+        sql"SELECT ${column_of(R.table_name(), r.theirs)} FROM ${sql.ident(R.table_name())} ${sql.where_clause(c.made)}"
+
+    let reached = match r.middle {
+        .None => found
+        .Some(m) => sql"SELECT ${column_of(m.table, m.from)} FROM ${sql.ident(m.table)} WHERE ${column_of(m.table, m.to)} IN ($found)"
     }
+
+    Condition { made: sql"${column_of(E.table_name(), r.mine)} IN ($reached)" }
 }
 
 /// Holds for rows with any related row.

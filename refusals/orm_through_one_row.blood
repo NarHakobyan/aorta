@@ -1,0 +1,28 @@
+// expect: `through` can lead to several rows: use a `Many`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note {
+    id: aorta.Id,
+    @aorta.orm.Entity(there: "note_id")
+    note_tags: aorta.orm.Many<NoteTag>,
+    @aorta.orm.Entity(through: "note_tags.tag")
+    tags: aorta.orm.One<Tag>,
+}
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "tags")
+struct Tag { id: aorta.Id }
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "note_tags")
+struct NoteTag {
+    id: aorta.Id,
+    note_id: aorta.Id,
+    tag_id: aorta.Id,
+    @aorta.orm.Entity(here: "note_id")
+    note: aorta.orm.One<Note>,
+    @aorta.orm.Entity(here: "tag_id")
+    tag: aorta.orm.One<Tag>,
+}

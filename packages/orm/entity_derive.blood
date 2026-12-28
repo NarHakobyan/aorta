@@ -7,7 +7,8 @@ priv const ON_STRUCT: [str; 4] = ["table", "was", "unique_together", "index_toge
 priv const ACTIONS: [str; 5] = ["CASCADE", "RESTRICT", "SET NULL", "SET DEFAULT", "NO ACTION"]
 
 /// The attributes that go only on a relation.
-priv const ON_RELATION: [str; 5] = ["here", "there", "order", "on_delete", "on_update"]
+priv const ON_RELATION: [str; 6] =
+    ["here", "there", "through", "order", "on_delete", "on_update"]
 
 /// A field that is a column.
 priv struct PlannedColumn {
@@ -45,6 +46,10 @@ priv struct PlannedRelation {
     /// The columns that have to be equal: one here, and one in the other table.
     mine: str,
     theirs: str,
+    /// The type of the field behind `mine`.
+    mine_ty: std.meta.Ty,
+    /// The join entity that connects the two columns, if they aren't compared directly.
+    through: Option<PlannedJoin>,
     /// A column of the other table, or empty.
     order: str,
     /// Whether `mine` is a foreign key, and what it does.
@@ -52,6 +57,9 @@ priv struct PlannedRelation {
     on_delete: str,
     on_update: str,
 }
+
+/// The way over a join entity, and its columns that have what each side does.
+priv struct PlannedJoin { entity: std.meta.Ty, from: str, to: str }
 
 priv struct Plan {
     table: str,
@@ -188,13 +196,22 @@ priv fn planned_relation(
 
     let here = std.meta.attr_str(f.attrs, "here", "")?
     let there = std.meta.attr_str(f.attrs, "there", "")?
+    let through = std.meta.attr_str(f.attrs, "through", "")?
     let order = std.meta.attr_str(f.attrs, "order", "")?
 
-    if many && here != "" {
+    if through != "" {
+        if !many { fail refused(f.name, "`through` can lead to several rows: use a `Many`") }
+        if here != "" || there != "" {
+            fail refused(
+                f.name,
+                "use `through` alone: the join entity's own relations say which fields connect the two",
+            )
+        }
+    } else if many && here != "" {
         fail refused(f.name, "`here` leads to one row, so this has to be a `One`")
     }
 
-    if (here == "") == (there == "") {
+    if through == "" && (here == "") == (there == "") {
         fail refused(
             f.name,
             "say which field connects the two: `here` for a field of $own_name, or `there` for a field of $other_name",
@@ -209,6 +226,25 @@ priv fn planned_relation(
         ""
     } else {
         column_name(named_field(s, theirs, other_name, order, f.name)?)?
+    }
+
+    if through != "" {
+        let join = planned_join(s, f, through, def, own_name, own)?
+        let mine = key_among(own, own_name, f.name)?
+
+        return PlannedRelation {
+            field: f.name.clone(),
+            other,
+            many,
+            mine: column_name(mine)?,
+            theirs: column_name(key_among(theirs, other_name, f.name)?)?,
+            mine_ty: mine.ty,
+            through: .Some(join),
+            order: sorted_by,
+            here: false,
+            on_delete,
+            on_update,
+        }
     }
 
     let (mine, key) = if here != "" {
@@ -242,10 +278,67 @@ priv fn planned_relation(
         many,
         mine: column_name(mine)?,
         theirs: column_name(key)?,
+        mine_ty: mine.ty,
+        through: .None,
         order: sorted_by,
         here: here != "",
         on_delete,
         on_update,
+    }
+}
+
+/// What `through: "post_tags.tag"` on `f` says about the way to the entity `other`.
+priv fn planned_join(
+    s: std.meta.Schema,
+    f: std.meta.Field,
+    through: str,
+    other: std.meta.Def,
+    own_name: str,
+    own: Vec<std.meta.Field>,
+) -> PlannedJoin
+    fails { std.meta.Refused }
+{
+    let steps = through.split(".")
+    if steps.len() != 2 {
+        fail refused(f.name, "write `through` as two relations, such as \"post_tags.tag\"")
+    }
+
+    let first = own.find({ x => x.name == steps[0] })
+        ?? fail refused(f.name, "$own_name has no field `${steps[0]}`")
+
+    let from = std.meta.attr_str(first.attrs, "there", "")?
+    let .Some((join, true)) = relation_of(s, first) else {
+        fail refused(f.name, "`${steps[0]}` has to be the `Many` with the join entity's rows")
+    }
+    if from == "" {
+        fail refused(f.name, "`${steps[0]}` has to be the `Many` with the join entity's rows")
+    }
+
+    let .Named { def, .. } = s.types[join.id] else {
+        fail refused(f.name, "a relation leads to another entity")
+    }
+
+    let join_name = std.meta.def_info(s, def).name
+    let fields = fields_of(s, def)
+    let second = fields.find({ x => x.name == steps[1] })
+        ?? fail refused(f.name, "$join_name has no field `${steps[1]}`")
+
+    let to = std.meta.attr_str(second.attrs, "here", "")?
+    let leads_there = relation_of(s, second) is .Some((end, false))
+        && s.types[end.id] is .Named { def: found, .. }
+        && found.id == other.id
+
+    if to == "" || !leads_there || def.id == other.id {
+        fail refused(
+            f.name,
+            "`${steps[1]}` of $join_name has to be a `One<${std.meta.def_info(s, other).name}>` with `here`",
+        )
+    }
+
+    PlannedJoin {
+        entity: join,
+        from: column_name(named_field(s, fields, join_name, from, f.name)?)?,
+        to: column_name(named_field(s, fields, join_name, to, f.name)?)?,
     }
 }
 
@@ -768,7 +861,10 @@ priv fn relation_parts(
 {
     let rel = std.meta.declared_use(s, "aorta.orm.Rel")?
     let new_rel = std.meta.declared_use(s, "aorta.orm.Rel.new")?
+    let rel_through = std.meta.declared_use(s, "aorta.orm.Rel.through")?
     let wanted = std.meta.declared_use(s, "aorta.orm.internal.wanted")?
+    let wanted_through = std.meta.declared_use(s, "aorta.orm.internal.wanted_through")?
+    let many_through = std.meta.declared_use(s, "aorta.orm.internal.many_through")?
     let nothing_wanted = std.meta.declared_use(s, "aorta.orm.internal.nothing_wanted")?
     let count = std.meta.declared_use(s, "aorta.orm.internal.count")?
     let add_key = std.meta.declared_use(s, "aorta.orm.internal.add_key")?
@@ -815,8 +911,19 @@ priv fn relation_parts(
 
         out.handle_inits.push(std.meta.FieldInit {
             name: r.field.clone(),
-            value: quote {
-                $new_rel::<$me, $(r.other), $field_ty>($(r.field), $(r.mine), $(r.theirs))
+            value: match r.through {
+                .None => quote {
+                    $new_rel::<$me, $(r.other), $field_ty>($(r.field), $(r.mine), $(r.theirs))
+                }
+                .Some(j) => quote {
+                    $rel_through::<$me, $(j.entity), $(r.other), $field_ty>(
+                        $(r.field),
+                        $(r.mine),
+                        $(j.from),
+                        $(j.to),
+                        $(r.theirs),
+                    )
+                }
             },
         })
 
@@ -838,11 +945,25 @@ priv fn relation_parts(
             }
         }
 
+        let direct = match r.through {
+            .None => quote { $wanted::<$(r.other)>($(r.theirs), $(r.order), $third, $fourth) }
+            .Some(j) => quote {
+                $wanted_through::<$(j.entity), $(r.other)>(
+                    $(j.from),
+                    $(j.to),
+                    $(r.theirs),
+                    $(r.order),
+                    $third,
+                    $fourth,
+                )
+            }
+        }
+
         // wanted(path, at, keys, which)
         out.wanted = quote {
             if $first[$second] == $(r.field) {
                 if $ends($first, $second) {
-                    $wanted::<$(r.other)>($(r.theirs), $(r.order), $third, $fourth)
+                    $direct
                 } else {
                     $wanted_inside::<$(r.other)>($first, $second, $third, $fourth)
                 }
@@ -857,21 +978,24 @@ priv fn relation_parts(
         let others = generic_ty(mut b, vec, [r.other])
         let counts_ty = generic_ty(mut b, vec, [u64_ty])
 
+        let connected = match r.through {
+            .None => quote {
+                $connect::<$me, $(r.other)>($first, $(r.mine), $(r.theirs), $fourth)?
+            }
+            .Some(_) => quote {
+                $many_through::<$me, $(r.other), $(r.mine_ty)>($first, $(r.mine), $fourth)?
+            }
+        }
+
         // attach(mut rows, path, at, found)
         out.attach = quote {
             if $second[$third] == $(r.field) {
                 let count: $u64_ty = $count::<$me>($first)
 
                 if $ends($second, $third) {
-                    let connected: $entries = $connect::<$me, $(r.other)>(
-                        $first,
-                        $(r.mine),
-                        $(r.theirs),
-                        $fourth,
-                    )?
-
+                    let found: $entries = $connected
                     for i: $u64_ty in 0..count {
-                        $first[i].$(r.field) = $take::<$(r.other)>(mut connected, i)
+                        $first[i].$(r.field) = $take::<$(r.other)>(mut found, i)
                     }
                 } else {
                     let all: $others = []

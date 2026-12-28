@@ -1,0 +1,204 @@
+namespace aorta.orm
+
+// Entities that a join entity connects, and one whose rows are connected with each other.
+
+@derive(Entity)
+@Entity(table: "articles")
+struct Article {
+    id: aorta.Id,
+    title: str,
+    @Entity(there: "article_id")
+    article_tags: Many<ArticleTag>,
+    @Entity(through: "article_tags.tag", order: "name")
+    tags: Many<Tag>,
+}
+
+@derive(Entity)
+@Entity(table: "tags")
+struct Tag {
+    @Entity(pk: true)
+    code: str,
+    name: str,
+    @Entity(there: "tag_code")
+    article_tags: Many<ArticleTag>,
+    @Entity(through: "article_tags.article", order: "title")
+    articles: Many<Article>,
+}
+
+@derive(Entity)
+@Entity(table: "article_tags", unique_together: "article_id, tag_code")
+struct ArticleTag {
+    id: aorta.Id,
+    article_id: aorta.Id,
+    /// Its column has another name, so that nothing can mix the two up.
+    @Entity(column: "tag")
+    tag_code: str,
+    @Entity(here: "article_id", on_delete: "CASCADE")
+    article: One<Article>,
+    @Entity(here: "tag_code", on_delete: "CASCADE")
+    tag: One<Tag>,
+}
+
+@derive(Entity)
+@Entity(table: "people")
+struct Person {
+    id: aorta.Id,
+    name: str,
+    @Entity(there: "follower_id")
+    follows: Many<Follow>,
+    @Entity(through: "follows.followed", order: "name")
+    followed: Many<Person>,
+}
+
+@derive(Entity)
+@Entity(table: "follows")
+struct Follow {
+    id: aorta.Id,
+    follower_id: aorta.Id,
+    followed_id: aorta.Id,
+    @Entity(here: "followed_id")
+    followed: One<Person>,
+}
+
+/// `one` has the tags Blood and Web, `two` has Web, and `three` has none. Nobody uses Unused.
+const ARTICLES: str = """
+    CREATE TABLE articles (id uuid PRIMARY KEY, title text NOT NULL);
+    CREATE TABLE tags (code text PRIMARY KEY, name text NOT NULL);
+    CREATE TABLE article_tags (
+        id uuid PRIMARY KEY,
+        article_id uuid NOT NULL REFERENCES articles (id) ON DELETE CASCADE,
+        tag text NOT NULL REFERENCES tags (code) ON DELETE CASCADE,
+        UNIQUE (article_id, tag)
+    );
+    INSERT INTO articles (id, title) VALUES
+        ('0198f0a2-7c1b-7d3e-8f00-000000000001', 'one'),
+        ('0198f0a2-7c1b-7d3e-8f00-000000000002', 'two'),
+        ('0198f0a2-7c1b-7d3e-8f00-000000000003', 'three');
+    INSERT INTO tags (code, name) VALUES ('w', 'Web'), ('b', 'Blood'), ('u', 'Unused');
+    INSERT INTO article_tags (id, article_id, tag) VALUES
+        ('0198f0a2-7c1b-7d3e-8f00-000000000011', '0198f0a2-7c1b-7d3e-8f00-000000000001', 'w'),
+        ('0198f0a2-7c1b-7d3e-8f00-000000000012', '0198f0a2-7c1b-7d3e-8f00-000000000001', 'b'),
+        ('0198f0a2-7c1b-7d3e-8f00-000000000013', '0198f0a2-7c1b-7d3e-8f00-000000000002', 'w');
+    """
+
+priv fn tag_names(a: Article) -> Option<Vec<str>> {
+    let .Some(tags) = a.tags.rows else { return .None }
+    .Some([t.name.clone() for t in tags])
+}
+
+priv fn titles(articles: Vec<Article>) -> Vec<str> { [a.title.clone() for a in articles] }
+
+test "a relation can lead over a join entity, from both sides" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(ARTICLES)?
+
+            let articles =
+                Article.query().order(Article.c().id, .Asc).with(Article.r().tags).all()?
+
+            assert [tag_names(a) for a in articles] == [
+                .Some(["Blood", "Web"]),
+                .Some(["Web"]),
+                .Some([]),
+            ]
+            assert articles[0].article_tags.rows is .None
+
+            let tags = Tag.query().order(Tag.c().name, .Asc).with(Tag.r().articles).all()?
+            assert [titles(t.articles.rows ?? []) for t in tags] == [["one"], [], ["one", "two"]]
+        }
+    }
+}
+
+test "a relation over a join entity can have a query of its own" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(ARTICLES)?
+
+            let last = Tag.query().order(Tag.c().name, .Desc).page(1, 0)
+            let articles = Article.query()
+                .order(Article.c().id, .Asc)
+                .with_query(Article.r().tags, last.with(Tag.r().articles))
+                .all()?
+
+            assert [tag_names(a) for a in articles] == [.Some(["Web"]), .Some(["Web"]), .Some([])]
+
+            let tags = articles[1].tags.rows ?? []
+            assert titles(tags[0].articles.rows ?? []) == ["one", "two"]
+
+            let blood = Tag.query().filter(Tag.c().name.eq("Blood"))
+            let some = Article.query()
+                .order(Article.c().id, .Asc)
+                .with_query(Article.r().tags, blood)
+                .all()?
+
+            assert [tag_names(a) for a in some] == [.Some(["Blood"]), .Some([]), .Some([])]
+        }
+    }
+}
+
+test "rows can be chosen by rows on the other side of a join entity" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(ARTICLES)?
+
+            let tagged = Article.r().tags
+            let by_id = Article.query().order(Article.c().id, .Asc)
+
+            assert titles(
+                by_id.clone().filter(tagged.has(Tag.c().name.eq("Web"))).all()?,
+            ) == ["one", "two"]
+
+            assert titles(by_id.clone().filter(tagged.any()).all()?) == ["one", "two"]
+            assert titles(by_id.filter(none_of([tagged.any()])).all()?) == ["three"]
+        }
+    }
+}
+
+test "a join entity can connect the rows of one table with each other" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script("""
+                CREATE TABLE people (id uuid PRIMARY KEY, name text NOT NULL);
+                CREATE TABLE follows (
+                    id uuid PRIMARY KEY,
+                    follower_id uuid NOT NULL REFERENCES people (id),
+                    followed_id uuid NOT NULL REFERENCES people (id)
+                );
+                """)?
+
+            let ada = Person.insert(Person.New { name: "Ada" })?
+            let bob = Person.insert(Person.New { name: "Bob" })?
+            let cy = Person.insert(Person.New { name: "Cy" })?
+            let _ = Follow.insert_all([
+                Follow.New { follower_id: ada.id, followed_id: cy.id },
+                Follow.New { follower_id: ada.id, followed_id: bob.id },
+                Follow.New { follower_id: bob.id, followed_id: ada.id },
+            ])?
+
+            let followed = Person.r().followed
+            let people = Person.query().order(Person.c().name, .Asc).with(followed).all()?
+            assert [[p.name.clone() for p in x.followed.rows ?? []] for x in people] == [
+                ["Bob", "Cy"],
+                ["Ada"],
+                [],
+            ]
+
+            assert [
+                p.name.clone()
+                for p in Person.query().filter(followed.has(Person.c().name.eq("Ada"))).all()?
+            ] == ["Bob"]
+        }
+    }
+}

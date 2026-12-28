@@ -34,6 +34,10 @@ pub struct Entity.Attrs {
     pub here: str = "",
     /// On a [[Many]] or a [[One]]: the field of the other struct that holds this row's primary key.
     pub there: str = "",
+    /// On a [[Many]]: the way over a join entity, such as `"post_tags.tag"`. The first name is the
+    /// field of this struct with the join entity's rows, and the second is the field of the join
+    /// entity that leads to the other struct.
+    pub through: str = "",
     /// On a [[Many]]: the field of the other struct to sort the rows by. Without it they sort by
     /// primary key.
     pub order: str = "",
@@ -69,13 +73,15 @@ pub struct Entity.Attrs {
         "fn {T}.change", "fn {T}.change_where", "fn {T}.delete", "fn {T}.delete_where",
     ],
     uses: [
-        Col, Col.new, Rel, Rel.new, Many, One, Query, Query.new, sql.Row, std.Vec, std.Option,
+        Col, Col.new, Rel, Rel.new, Rel.through, Many, One, Query, Query.new, sql.Row, std.Vec,
+        std.Option,
         aorta.orm.internal.cell, aorta.orm.internal.stored, aorta.orm.internal.no_value,
-        aorta.orm.internal.count, aorta.orm.internal.wanted, aorta.orm.internal.nothing_wanted,
+        aorta.orm.internal.count, aorta.orm.internal.nothing_wanted,
+        aorta.orm.internal.wanted, aorta.orm.internal.wanted_through,
         aorta.orm.internal.value_of, aorta.orm.internal.add_key, aorta.orm.internal.ends,
         aorta.orm.internal.wanted_inside, aorta.orm.internal.attach_inside,
         aorta.orm.internal.keys_of_many, aorta.orm.internal.keys_of_one,
-        aorta.orm.internal.many_of, aorta.orm.internal.one_of,
+        aorta.orm.internal.many_of, aorta.orm.internal.one_of, aorta.orm.internal.many_through,
         aorta.orm.internal.take_many, aorta.orm.internal.take_one,
         aorta.orm.internal.gather_many, aorta.orm.internal.gather_one,
         aorta.orm.internal.give_many, aorta.orm.internal.give_one,
@@ -202,22 +208,55 @@ pub fn aorta.orm.internal.wanted<R: Entity>(
     keys: Vec<sql.Val>,
     which: Which,
 ) -> sql.Query {
-    let table = sql.ident(R.table_name())
-    let start = column_of(R.table_name(), theirs)
-    let sorted = sql.order_by(sorted_by<R>(which.orders, order))
+    let table = R.table_name()
+    rows_from<R>(sql.ident(table), column_of(table, theirs), false, order, keys, which)
+}
 
+/// For derived code: finds the rows of `R` that rows of the join entity `M` connect to `keys`.
+/// `M` has the keys in `from`, and in `to` what `R` has in `theirs`.
+pub fn aorta.orm.internal.wanted_through<M: Entity, R: Entity>(
+    from: str,
+    to: str,
+    theirs: str,
+    order: str,
+    keys: Vec<sql.Val>,
+    which: Which,
+) -> sql.Query {
+    let join = M.table_name()
+    let table = R.table_name()
+    let joined =
+        sql"${sql.ident(table)} JOIN ${sql.ident(join)} ON ${column_of(join, to)} = ${column_of(table, theirs)}"
+
+    rows_from<R>(joined, column_of(join, from), true, order, keys, which)
+}
+
+/// The rows of `R` in `from` whose `start` is one of `keys`. If `named`, each one says which key
+/// it was as `aorta_from`.
+priv fn rows_from<R: Entity>(
+    from: sql.Query,
+    start: sql.Query,
+    named: bool,
+    order: str,
+    keys: Vec<sql.Val>,
+    which: Which,
+) -> sql.Query {
     let conditions: Vec<sql.Query> = [among(start, keys, true)]
     conditions.append_cloned(which.conditions)
 
+    let sorted = sql.order_by(sorted_by<R>(which.orders, order))
+    let columns = columns_of<R>()
+    let chosen = if named { sql"$columns, $start AS aorta_from" } else { columns.clone() }
+
     let .Some(take) = which.take else {
-        return sql"${select_from<R>()} ${sql.where_all(conditions)} $sorted"
+        return sql"SELECT $chosen FROM $from ${sql.where_all(conditions)} $sorted"
     }
 
     // LIMIT would count the rows of all keys together.
     let placed =
-        sql"SELECT ${columns_of<R>()}, row_number() OVER (PARTITION BY $start $sorted) AS aorta_place FROM $table ${sql.where_all(conditions)}"
+        sql"SELECT $chosen, row_number() OVER (PARTITION BY $start $sorted) AS aorta_place FROM $from ${sql.where_all(conditions)}"
+    let kept = if named { sql"$columns, aorta_from" } else { columns.clone() }
 
-    sql"SELECT ${columns_of<R>()} FROM ($placed) AS $table WHERE aorta_place > ${which.skip} AND aorta_place - ${which.skip} <= $take ORDER BY aorta_place"
+    sql"SELECT $kept FROM ($placed) AS ${sql.ident(R.table_name())} WHERE aorta_place > ${which.skip} AND aorta_place - ${which.skip} <= $take ORDER BY aorta_place"
 }
 
 /// `orders`, or the column `order` if there are none, and then the primary key.
@@ -240,6 +279,29 @@ pub fn aorta.orm.internal.many_of<E: Entity, R: Entity + sql.Row + std.Clone + s
     let keys: Vec<str> = []
     let others = read_rows<R>(found)?
     for r in others { keys.push(std.text.show(Entity.value_of<R>(r, theirs))) }
+
+    shared_out(rows, mine, keys, move others)
+}
+
+/// For derived code: for each of `rows`, those of `found` that a join entity connects to it. `K` is
+/// what `mine` holds.
+pub fn aorta.orm.internal.many_through<
+    E: Entity,
+    R: Entity + sql.Row + std.Clone + std.Storable,
+    K: Column,
+>(
+    rows: Vec<E>,
+    mine: str,
+    found: sql.Rows,
+) -> Vec<Vec<R>>
+    fails { sql.Error }
+{
+    let others = read_rows<R>(found)?
+    if others.is_empty() { return [[] for _ in rows] }
+
+    let place = found.column_index("aorta_from") ?? fail sql.Error.Decode
+    // The driver can spell a value in another way than `mine` does.
+    let keys = [std.text.show(K.stored(K.loaded(r.vals[place])?)) for r in found.items]
 
     shared_out(rows, mine, keys, move others)
 }

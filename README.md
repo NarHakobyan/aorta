@@ -248,6 +248,34 @@ let users = User.query()
 - **A page counts for each row.** This loads the three newest posts of every user, not three in total.
 - **Nothing says that rows were left out.** A `Many` with some of its rows looks like one with all of them, and a `One` whose row was left out is `.Some(.None)`.
 
+#### Many-to-many
+
+A join entity connects two others, and can have columns of its own. `through` leads over it to the other side:
+
+```blood
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "post_tags", unique_together: "post_id, tag_id")
+pub struct PostTag {
+    pub id: aorta.Id,
+    pub post_id: aorta.Id,
+    pub tag_id: aorta.Id,
+    @aorta.orm.Entity(here: "post_id", on_delete: "CASCADE")
+    pub post: aorta.orm.One<Post>,
+    @aorta.orm.Entity(here: "tag_id", on_delete: "CASCADE")
+    pub tag: aorta.orm.One<Tag>,
+}
+```
+
+```blood
+// In Post:
+@aorta.orm.Entity(there: "post_id")
+pub post_tags: aorta.orm.Many<PostTag>,
+@aorta.orm.Entity(through: "post_tags.tag", order: "name")
+pub tags: aorta.orm.Many<Tag>,
+```
+
+`Post.r().tags` works like any other relation, also with `has` and `with_query`. To add or remove a tag, insert or delete a `PostTag`.
+
 ### Writes
 
 ```blood
@@ -286,14 +314,15 @@ Compare in a test too, so that nobody forgets a migration. [blood-server](https:
 |---|---|
 | `@ManyToOne` and `@JoinColumn`, or the `@OneToOne` that has it | A `One` with `here` |
 | `@OneToMany`, or the other `@OneToOne` | A `Many` or a `One` with `there` |
-| `leftJoinAndSelect` | `with` |
+| `@ManyToMany` and `@JoinTable` | A join entity, and a `Many` with `through` |
+| `leftJoinAndSelect` | `with`, or `with_query` for some of the rows |
 | `innerJoin` to filter by a relation | `has` |
 | `repository.save(entity)` | `insert`, or `change` with the columns to write |
 | `TypeOrmModule.forRoot` | `provide { sql.pg.Pooled(pool) }` |
 | `@InjectRepository` | `needs { sql.Db }` |
 | `autoLoadEntities` | The list you give `compare` |
 
-There are no subscribers, cascades in the application, lazy relations, inheritance, many-to-many relations or `synchronize`. [Why entities don't track changes](docs/adr/0003-entities-dont-track-changes.md).
+There are no subscribers, cascades in the application, lazy relations, inheritance or `synchronize`. [Why entities don't track changes](docs/adr/0003-entities-dont-track-changes.md).
 
 ## Events
 
