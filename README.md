@@ -13,6 +13,7 @@ A web framework for [Blood](https://github.com/anomalyco/blood), for people who 
 | `aorta.s3` | Stores files in Amazon S3 or anything that speaks its API |
 | `aorta.nats` | Calls other services through NATS |
 | `aorta.orm` | Describes PostgreSQL tables as entities, with typed queries and generated migrations |
+| `aorta.events` | Publishes events once their transaction commits, and runs the event handlers that react to them |
 
 ## Install
 
@@ -71,6 +72,18 @@ and this among the `grants`:
 ```blood
     Grant { via: ["sql.pg", "pg"], caps: [.Clock, .Fs, .Net, .Random] }
 ```
+
+`aorta.events` works with or without a database:
+
+```blood
+    Dep {
+        name: "aorta.events"
+        source: .Git { url: "https://github.com/NarHakobyan/aorta.git", branch: "main", path: "packages/events" }
+        caps: [.Clock]
+    }
+```
+
+It uses Blood's `sql` either way. If `sql` isn't among your own `deps`, add `Grant { via: ["aorta.events", "sql"], caps: [.Clock] }`.
 
 `aorta.config` also needs `Grant { via: ["aorta.config", "config"], caps: [.Env, .Fs] }`. Blood takes one grant per package, so `aorta.s3` uses the ones for `http` above.
 
@@ -271,13 +284,72 @@ Compare in a test too, so that nobody forgets a migration. [blood-server](https:
 
 There are no subscribers, cascades in the application, lazy relations, inheritance, many-to-many relations or `synchronize`. [Why entities don't track changes](docs/adr/0003-entities-dont-track-changes.md).
 
+## Events
+
+An event says that something has happened. An event handler is a service with one operation for each event it reacts to:
+
+```blood
+@derive(std.Json, aorta.events.Event)
+pub struct PostCreated { pub post_id: aorta.Id }
+
+@derive(aorta.events.EventHandler)
+pub service SearchIndex {
+    fn post_created(e: PostCreated) fails { SearchFailed }
+}
+
+pub bundle SearchModule = { SearchIndex.Live, SearchIndex.Handler }
+```
+
+Events travel as JSON, so every field needs a type that JSON can hold. To carry a `std.time.Timestamp`, derive `aorta.Output` instead of `std.Json`.
+
+`SearchIndex.Live` is the layer you write. The deriver makes `SearchIndex.Handler`, which registers it. Publish from anywhere that has `needs { aorta.events.EventBus }`:
+
+```blood
+aorta.events.publish(PostCreated { post_id: post.id })
+```
+
+Turn events on in the application's `run`, with the bus directly after the connection pool:
+
+```blood
+fn run(mut call: aorta.Call) {
+    provide { aorta.RequestScope(call.scope()), sql.pg.Pooled(pool), aorta.events.EventBus.Transactional, AppModule } {
+        call.run()
+        aorta.events.deliver()
+    }
+}
+```
+
+- **Events wait for the commit.** An event published in a transaction is delivered after it commits, and forgotten if it's rolled back. One published outside a transaction is delivered too. [Why events wait](docs/adr/0005-events-wait-for-the-commit.md).
+- **Event handlers run before the response leaves** but can't change it, so a slow one delays it. A crash after the commit loses the events that weren't delivered yet.
+- **An event handler that fails is logged,** with its name and its error. The others still run, in no promised order, and nothing is tried again.
+- **Event handlers can publish too.** After 16 rounds of events that follow from each other, the rest is dropped and logged.
+- **A forgotten `deliver()` is logged** as an error for every event that was left.
+- **Without a database,** use `aorta.events.EventBus.Live`.
+
+In a test, `aorta.events.EventBus.Recorder` keeps events instead of delivering them, and `aorta.events.recorded<PostCreated>()?` lists them. It doesn't follow transactions, so it also lists events from ones that were rolled back.
+
+### Coming from `@nestjs/cqrs`
+
+| `@nestjs/cqrs` | Here |
+|---|---|
+| `CommandBus` and `QueryBus`, with a class for each command and each handler | A service, such as `PostCommands`, with one operation for each command. Its layer does the work |
+| `CommandHandlerNotFoundException` | A compile error |
+| `@EventsHandler(PostCreated)` | `@derive(aorta.events.EventHandler)` on a service with an operation that takes a `PostCreated` |
+| `eventBus.publish(event)` | `aorta.events.publish(event)` |
+| `eventBus.publishAll(events)` | A loop |
+| `CqrsModule.forRoot()` | `EventBus.Transactional` and `deliver()` in `run` |
+| `@Saga()` | An event handler that needs `PostCommands`. There's nothing for rules over time or several events |
+| `AggregateRoot` and `EventPublisher` | The command publishes the event itself, and the transaction's commit does what `commit()` did |
+| `UnhandledExceptionBus` | The log |
+| `eventPublisher` in the options | Your own layer of `aorta.events.EventBus` |
+
 ## Testing
 
 `aorta.call(req)` sends a request through the real guard and validation without a socket. `aorta.call_with(options, req)` adds the server's options, rate limits and access log.
 
 ## Develop
 
-You need Blood 0.0.25, Clang 16 or newer, and Docker for the tests of `aorta.orm`.
+You need Blood 0.0.25, Clang 16 or newer, and Docker for the tests of `aorta.orm` and `aorta.events`.
 
 ```sh
 blood pkg fetch

@@ -76,6 +76,20 @@ _Avoid_: Association, reference
 One numbered change to a database's tables, and how to undo it.
 _Avoid_: Revision, schema change
 
+### Events
+
+**Event**:
+Something that has happened in the application, which other parts may react to.
+_Avoid_: Message, notification, signal
+
+**Event Handler**:
+A service that reacts to events. Always use the full name, because a plain handler is what answers a route.
+_Avoid_: Listener, subscriber, consumer
+
+**Event Bus**:
+What takes published events to their event handlers.
+_Avoid_: Dispatcher, emitter, broker
+
 ### Dependency injection
 
 **Service**:
