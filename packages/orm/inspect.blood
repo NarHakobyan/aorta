@@ -30,6 +30,7 @@ priv struct IndexFound {
     name: str,
     is_unique: bool,
     columns: str,
+    while_null: str,
     special: bool,
 }
 
@@ -107,6 +108,7 @@ priv fn tables_of(found: Catalog) -> Vec<Table> {
             name: x.name.clone(),
             columns: lines_of(x.columns),
             as_index: x.is_unique,
+            while_null: x.while_null.clone(),
         }
 
         if x.is_unique {
@@ -200,12 +202,13 @@ priv fn rules_in_schema(schema: str) -> Vec<RuleFound> needs { sql.Db } fails { 
 }
 
 /// Indexes that no primary key or unique rule made. One is special if it isn't a plain index of
-/// columns.
+/// columns. A unique one can still leave out rows in which a column isn't NULL.
 priv fn indexes_in(schema: str) -> Vec<IndexFound> needs { sql.Db } fails { sql.Error } {
     sql"""
         SELECT c.relname AS table_name, x.relname AS name, i.indisunique AS is_unique,
             coalesce((SELECT string_agg(a.attname, chr(10) ORDER BY p.place) FROM unnest(i.indkey::int2[]) WITH ORDINALITY p(num, place) JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = p.num), '') AS columns,
-            i.indpred IS NOT NULL OR i.indexprs IS NOT NULL OR m.amname <> 'btree' OR i.indnatts <> i.indnkeyatts
+            coalesce(w.attname, '') AS while_null,
+            (i.indpred IS NOT NULL AND w.attname IS NULL) OR i.indexprs IS NOT NULL OR m.amname <> 'btree' OR i.indnatts <> i.indnkeyatts
                 OR EXISTS (SELECT 1 FROM unnest(i.indoption::int2[]) o(flags) WHERE o.flags <> 0)
                 OR EXISTS (SELECT 1 FROM unnest(i.indclass::oid[]) o(class) JOIN pg_opclass s ON s.oid = o.class WHERE NOT s.opcdefault) AS special
         FROM pg_index i
@@ -213,6 +216,8 @@ priv fn indexes_in(schema: str) -> Vec<IndexFound> needs { sql.Db } fails { sql.
         JOIN pg_am m ON m.oid = x.relam
         JOIN pg_class c ON c.oid = i.indrelid
         JOIN pg_namespace n ON n.oid = c.relnamespace
+        LEFT JOIN pg_attribute w ON w.attrelid = i.indrelid AND w.attnum > 0 AND NOT w.attisdropped AND i.indisunique
+            AND pg_get_expr(i.indpred, i.indrelid) = '(' || quote_ident(w.attname) || ' IS NULL)'
         WHERE n.nspname = $schema AND c.relkind IN ('r', 'p') AND NOT c.relispartition
             AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.indexrelid AND k.contype IN ('p', 'u', 'x'))
         ORDER BY c.relname, x.relname

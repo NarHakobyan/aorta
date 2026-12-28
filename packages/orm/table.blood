@@ -12,6 +12,8 @@ pub struct Table {
     pub uniques: Vec<Rule> = [],
     pub indexes: Vec<Rule> = [],
     pub links: Vec<Link> = [],
+    /// The column that says when a row was soft-deleted, or empty.
+    pub deleted: str = "",
 }
 
 @derive(Eq, Show)
@@ -38,6 +40,8 @@ pub struct Rule {
     pub columns: Vec<str>,
     /// Whether a unique rule is only an index.
     pub as_index: bool = false,
+    /// A unique rule only counts rows in which this column is `NULL`. Empty if it counts them all.
+    pub while_null: str = "",
 }
 
 /// A foreign key.
@@ -69,15 +73,17 @@ pub fn aorta.orm.internal.table(
     uniques: str,
     indexes: str,
     links: Vec<Link>,
+    deleted: str,
 ) -> Table {
     Table {
         name: name.clone(),
         was: was.clone(),
         columns: columns.clone(),
         key: Rule { columns: [key.clone()] },
-        uniques: rules_in(uniques),
+        uniques: [Rule { while_null: deleted.clone(), ..r.clone() } for r in rules_in(uniques)],
         indexes: rules_in(indexes),
         links: links.clone(),
+        deleted: deleted.clone(),
     }
 }
 

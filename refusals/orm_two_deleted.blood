@@ -1,0 +1,13 @@
+// expect: only one column can say when a row was soft-deleted
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note {
+    id: aorta.Id,
+    title: str,
+    @aorta.orm.Entity(deleted: true)
+    deleted_at: Option<std.time.Timestamp>,
+    @aorta.orm.Entity(deleted: true)
+    removed_at: Option<std.time.Timestamp>,
+}

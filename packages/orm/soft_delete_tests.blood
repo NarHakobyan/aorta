@@ -1,0 +1,287 @@
+namespace aorta.orm
+
+@derive(Entity)
+@Entity(table: "members")
+struct Member {
+    id: aorta.Id,
+    @Entity(unique: true)
+    email: str,
+    @Entity(updated: true)
+    updated_at: std.time.Timestamp,
+    @Entity(version: true)
+    version: i64,
+    @Entity(deleted: true)
+    deleted_at: Option<std.time.Timestamp>,
+    @Entity(there: "member_id")
+    memberships: Many<Membership>,
+    @Entity(through: "memberships.team", order: "name")
+    teams: Many<Team>,
+}
+
+@derive(Entity)
+@Entity(table: "teams")
+struct Team {
+    /// Chosen by the app, so that an upsert can meet it.
+    @Entity(pk: true)
+    code: str,
+    name: str,
+    @Entity(deleted: true)
+    gone: Option<std.time.Timestamp>,
+}
+
+@derive(Entity)
+@Entity(table: "memberships", unique_together: "member_id, team_code")
+struct Membership {
+    id: aorta.Id,
+    member_id: aorta.Id,
+    team_code: str,
+    @Entity(deleted: true)
+    left_at: Option<std.time.Timestamp>,
+    @Entity(here: "member_id")
+    member: One<Member>,
+    @Entity(here: "team_code")
+    team: One<Team>,
+}
+
+@derive(Excerpt)
+struct MemberEmail { of: Of<Member>, email: str }
+
+/// Makes the tables, and Ada and Bob, who are both in the teams Blood and Web.
+priv fn two_members() -> (Member, Member)
+    needs { sql.Db, std.sys.Random, std.sys.Clock }
+    fails { sql.Error, CompareError, std.os.Errno }
+{
+    let first = next([], [Member.table(), Team.table(), Membership.table()], "first")?
+    let _ = migrate([first])?
+
+    let ada = Member.insert(Member.New { email: "ada@example.com" })?
+    let bob = Member.insert(Member.New { email: "bob@example.com" })?
+
+    let _ = Team.insert_all([
+        Team.New { code: "b", name: "Blood" },
+        Team.New { code: "w", name: "Web" },
+    ])?
+
+    let _ = Membership.insert_all([
+        Membership.New { member_id: ada.id, team_code: "b" },
+        Membership.New { member_id: ada.id, team_code: "w" },
+        Membership.New { member_id: bob.id, team_code: "b" },
+        Membership.New { member_id: bob.id, team_code: "w" },
+    ])?
+
+    (ada, bob)
+}
+
+priv fn emails(q: Query<Member>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    [m.email.clone() for m in q.clone().order(Member.c().email, .Asc).all()?]
+}
+
+test "queries leave out soft-deleted rows, unless they're asked for" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let (ada, bob) = two_members()?
+            assert ada.deleted_at is .None
+            assert Member.soft_delete(ada.id)?
+
+            assert emails(Member.query())? == ["bob@example.com"]
+            assert Member.query().count()? == 1
+            assert Member.find(ada.id)? is .None
+            assert Member.find(bob.id)? is .Some(_)
+            assert !Member.query().filter(Member.c().email.eq("ada@example.com")).exists()?
+            assert Member.query().excerpts(MemberEmail.c())?.len() == 1
+
+            let batched: u64 = 0
+            Member.query().batches(10, { members => batched += members.len() })?
+            assert batched == 1
+
+            let all = Member.query().with_deleted()
+            assert emails(all.clone())? == ["ada@example.com", "bob@example.com"]
+            assert all.count()? == 2
+            assert emails(all.filter(Member.c().deleted_at.is_not_null()))? == ["ada@example.com"]
+        }
+    }
+}
+
+test "relations leave out soft-deleted rows too" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let (ada, bob) = two_members()?
+            let r = Member.r()
+            let by_email = Member.query().order(Member.c().email, .Asc)
+
+            // Ada left Blood, and Web is no more.
+            assert Membership.soft_delete_where(all_of([
+                Membership.c().member_id.eq(ada.id),
+                Membership.c().team_code.eq("b"),
+            ]))? == 1
+            assert Team.soft_delete("w")?
+
+            let members = by_email.clone().with(r.memberships).with(r.teams).all()?
+            assert [(m.memberships.rows ?? []).len() for m in members] == [1, 2]
+            assert [
+                [t.name.clone() for t in m.teams.rows ?? []]
+                for m in members
+            ] == [[], ["Blood"]]
+
+            // Each relation says for itself what it wants.
+            let teams = Team.query().with_deleted()
+            let more = by_email.clone().with_query(r.teams, teams).all()?
+            assert [
+                [t.name.clone() for t in m.teams.rows ?? []]
+                for m in more
+            ] == [["Web"], ["Blood", "Web"]]
+
+            assert emails(Member.query().filter(r.teams.any()))? == ["bob@example.com"]
+            assert emails(Member.query().filter(r.teams.has(Team.c().name.eq("Web"))))?.is_empty()
+
+            // The row that this one belongs to can be gone as well.
+            assert Member.soft_delete(bob.id)?
+            let left = Membership.query()
+                .with(Membership.r().member)
+                .order_by(Membership.r().member, Member.c().email, .Asc)
+                .all()?
+
+            assert left.len() == 3
+            assert left[0].member.row is .Some(.Some(_))
+            assert left[1].member.row is .Some(.None) && left[2].member.row is .Some(.None)
+        }
+    }
+}
+
+test "soft-deleting and restoring count as changes" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let (ada, _) = two_members()?
+            let _ = sql"UPDATE members SET updated_at = '2020-01-01'".exec()?
+
+            assert Member.soft_delete(ada.id)?
+            assert !Member.soft_delete(ada.id)?
+            assert !Member.soft_delete(id_of(99))?
+
+            let .Some(gone) = Member.query().with_deleted()
+                .filter(Member.c().id.eq(ada.id))
+                .first()?
+            else { fail std.NotFound {} }
+
+            assert gone.deleted_at == .Some(gone.updated_at)
+            assert gone.version == 2
+
+            assert Member.restore(ada.id)?
+            assert !Member.restore(ada.id)?
+
+            let .Some(back) = Member.find(ada.id)? else { fail std.NotFound {} }
+            assert back.deleted_at is .None && back.version == 3
+
+            assert Member.soft_delete_where(Member.c().email.like("%@example.com"))? == 2
+            assert Member.restore_where(Member.c().email.like("ada%"))? == 1
+            assert (try Member.soft_delete_where(all_of([]))) is .Err(.Usage)
+            assert (try Member.restore_where(all_of([]))) is .Err(.Usage)
+        }
+    }
+}
+
+test "changes leave soft-deleted rows alone, but deletions reach them" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let (ada, _) = two_members()?
+            assert Member.soft_delete(ada.id)?
+
+            let c = Member.c()
+            assert Member.change(ada.id).set(c.email, "x").run()? == 0
+            assert Member.change_where(c.email.like("%")).set(c.email, "x").run()? == 1
+
+            // Nobody changed it since: it isn't there.
+            let found = try {
+                Member.change(ada.id).set(c.email, "x").expect(1).row()? is .Some(_)
+            } catch {
+                Stale {} => true
+                _ => ?
+            }
+            assert !found
+
+            let _ = Membership.delete_where(Membership.c().member_id.eq(ada.id))?
+            assert Member.delete(ada.id)?
+            assert Member.query().with_deleted().count()? == 1
+        }
+    }
+}
+
+test "a soft-deleted row gives its unique values free" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let (ada, _) = two_members()?
+            let c = Member.c()
+            let again = Member.New { email: "ada@example.com" }
+
+            assert failure(again)? == .Some(sql.Error.UniqueViolation)
+            assert Member.upsert(again).on(c.email).overwrite(c.email).row()?.id == ada.id
+
+            assert Member.soft_delete(ada.id)?
+            let new = Member.upsert(again).on(c.email).overwrite(c.email).row()?
+            assert new.id != ada.id && new.version == 1
+            assert failure(again)? == .Some(sql.Error.UniqueViolation)
+
+            // Somebody else has the address now.
+            assert (try Member.restore(ada.id)) is .Err(.UniqueViolation)
+            assert Member.soft_delete(new.id)?
+            assert Member.restore(ada.id)?
+        }
+    }
+}
+
+/// Why `row` can't be added, if it can't.
+priv fn failure(row: Member.New) -> Option<sql.Error>
+    needs { sql.Db, std.sys.Random, std.sys.Clock }
+    fails { std.os.Errno }
+{
+    try {
+        let _ = Member.insert(row)?
+        .None
+    } catch {
+        std.os.Errno { code } => fail std.os.Errno { code }
+        e => .Some(e)
+    }
+}
+
+test "an upsert never changes a soft-deleted row, even by its key" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let _ = two_members()?
+            let c = Team.c()
+            let row = Team.New { code: "w", name: "Internet" }
+
+            assert Team.upsert(row).on(c.code).overwrite(c.name).row()?.name == "Internet"
+            assert Team.change("w").set(c.name, "Web").run()? == 1
+            assert Team.soft_delete("w")?
+
+            let refused = try {
+                let _ = Team.upsert(row).on(c.code).overwrite(c.name).row()?
+                false
+            } catch {
+                sql.Error.UniqueViolation => true
+                _ => ?
+            }
+
+            assert refused
+            assert sql"SELECT name FROM teams WHERE code = 'w'".scalar<str>()? == "Web"
+        }
+    }
+}

@@ -1,0 +1,11 @@
+// expect: a `deleted` column starts as `NULL`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note {
+    id: aorta.Id,
+    title: str,
+    @aorta.orm.Entity(deleted: true, default: "now()")
+    deleted_at: Option<std.time.Timestamp>,
+}

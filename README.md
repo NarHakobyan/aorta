@@ -350,6 +350,30 @@ let saved = Post.change(id).set(Post.c().title, title).expect(input.version).row
 
 A new row has version 1, and every change and upsert raises it. `expect` goes last. It fails with `Stale` if the row has another version by now, and answers `.None` if the row is gone. A change without `expect` doesn't check anything, and handwritten SQL doesn't raise the version.
 
+#### Soft delete
+
+A row can be marked as deleted instead of going away:
+
+```blood
+// In Post:
+@aorta.orm.Entity(deleted: true)
+pub deleted_at: Option<std.time.Timestamp>,
+```
+
+```blood
+let gone = Post.soft_delete(id)?
+let back = Post.restore(id)?
+let all = Post.query().with_deleted().all()?
+```
+
+- **Queries, relations, `has`, `change` and `upsert` leave these rows out.** `with_deleted` finds them again. A relation needs it in its own query.
+- **`delete` still deletes,** also rows that are soft-deleted.
+- **Their `unique` values are free.** `restore` fails with `UniqueViolation` if someone has taken one since.
+- **Nothing happens to other rows.** Soft-deleting a user leaves their posts, whatever `on_delete` says.
+- **Handwritten SQL sees them,** so leave them out yourself.
+
+[Why soft-deleted rows are hidden everywhere](docs/adr/0006-hide-soft-deleted-rows-everywhere.md).
+
 ### Migrations
 
 `aorta.orm.compare` finds out how a database differs from the entities, and writes the migration for it:
@@ -386,6 +410,8 @@ Compare in a test too, so that nobody forgets a migration. [blood-server](https:
 | `setLock` | `lock` |
 | `stream` | `batches` |
 | `repository.upsert(entity, ["slug"])` | `upsert(row).on(slug)`, with an `overwrite` for each column to write |
+| `@DeleteDateColumn`, `softDelete` and `restore` | `deleted: true`, `soft_delete` and `restore` |
+| `withDeleted` | `with_deleted` |
 | `@VersionColumn` | `version: true`, and `expect` to compare it |
 | `increment`, `decrement` | `change(id).add(column, by)` |
 | `repository.save(entity)` | `insert`, or `change` with the columns to write |

@@ -118,6 +118,12 @@ pub fn compare(entities: Vec<Table>, migrations: Vec<Migration>) -> Comparison
 /// Takes out of `t` what the database fills in itself and `e` doesn't mention, with the rules about
 /// it.
 priv fn keep_described(mut t: Table, e: Table, renames: Renames, mut left_alone: Vec<str>) {
+    // A unique rule about some rows only can be someone's own.
+    for r in t.uniques {
+        if !is_ours(r, e, renames) { left_alone.push("the index ${r.name} on ${t.name}") }
+    }
+    t.uniques.retain({ r => is_ours(r, e, renames) })
+
     let foreign = [
         c.name.clone()
         for c in t.columns
@@ -137,6 +143,15 @@ priv fn keep_described(mut t: Table, e: Table, renames: Renames, mut left_alone:
     t.uniques.retain({ r => !overlap(r.columns, foreign) })
     t.indexes.retain({ r => !overlap(r.columns, foreign) })
     t.links.retain({ l => !overlap(l.columns, foreign) })
+}
+
+/// Whether the unique rule `r` of the database can come from `e`.
+priv fn is_ours(r: Rule, e: Table, renames: Renames) -> bool {
+    if r.while_null == "" { return true }
+
+    let columns = [renames.column_now(e.name, c) for c in r.columns]
+    renames.column_now(e.name, r.while_null) == e.deleted
+        || e.uniques.any({ o => o.columns == columns })
 }
 
 /// The tables of the database with only the columns that no entity describes.
@@ -476,7 +491,10 @@ priv fn renamed(from: Vec<Table>, renames: Renames, mut w: Written) -> Vec<Table
             }
 
             t.key.columns = with_name(t.key.columns, old, new)
-            for r in mut t.uniques { r.columns = with_name(r.columns, old, new) }
+            for r in mut t.uniques {
+                r.columns = with_name(r.columns, old, new)
+                if r.while_null == old { r.while_null = new.clone() }
+            }
             for r in mut t.indexes { r.columns = with_name(r.columns, old, new) }
             for l in mut t.links { l.columns = with_name(l.columns, old, new) }
         }
@@ -658,12 +676,16 @@ priv fn definition(c: TableColumn) -> str {
 priv fn create_table(t: Table) -> str {
     let lines: Vec<str> = ["    ${definition(c)}" for c in t.columns]
     lines.push("    PRIMARY KEY (${quoted_names(t.key.columns)})")
-    for r in t.uniques { lines.push("    UNIQUE (${quoted_names(r.columns)})") }
+    for r in t.uniques {
+        if r.while_null == "" { lines.push("    UNIQUE (${quoted_names(r.columns)})") }
+    }
 
     "CREATE TABLE ${quoted_name(t.name)} (\n${std.text.join(lines, ",\n")}\n)"
 }
 
-priv fn Rule.is_like(r: Rule, o: Rule) -> bool { r.columns == o.columns }
+priv fn Rule.is_like(r: Rule, o: Rule) -> bool {
+    r.columns == o.columns && r.while_null == o.while_null
+}
 
 priv fn Link.is_like(l: Link, o: Link) -> bool {
     l.columns == o.columns
@@ -731,6 +753,15 @@ priv fn drop_rules(have: Vec<Table>, to: Vec<Table>, mut w: Written) {
     }
 }
 
+/// The rest of a `CREATE` for the index behind `r`.
+priv fn index_of(table: str, r: Rule) -> str {
+    let name: str = if r.name == "" { "" } else { "${quoted_name(r.name)} " }
+    let counted: str =
+        if r.while_null == "" { "" } else { " WHERE ${quoted_name(r.while_null)} IS NULL" }
+
+    "INDEX ${name}ON ${quoted_name(table)} (${quoted_names(r.columns)})$counted"
+}
+
 priv fn called(name: str) -> str {
     if name == "" { "" } else { "CONSTRAINT ${quoted_name(name)} " }
 }
@@ -748,25 +779,27 @@ priv fn add_rules(have: Vec<Table>, to: Vec<Table>, mut w: Written) {
             }
 
             for r in n.uniques {
-                if t.uniques.any({ o => r.is_like(o) }) { continue }
+                if t.uniques.any({ o => r.is_like(o) }) || r.while_null != "" { continue }
 
                 if r.as_index {
-                    w.statements.push(
-                        "CREATE UNIQUE INDEX ${quoted_name(r.name)} ON ${quoted_name(n.name)} (${quoted_names(r.columns)})",
-                    )
+                    w.statements.push("CREATE UNIQUE ${index_of(n.name, r)}")
                 } else {
                     w.alter(n.name, "ADD ${called(r.name)}UNIQUE (${quoted_names(r.columns)})")
                 }
             }
         }
 
+        // Only an index can leave rows out, so CREATE TABLE has no place for these.
+        for r in n.uniques {
+            if r.while_null == "" { continue }
+            if there is .Some(t) && t.uniques.any({ o => r.is_like(o) }) { continue }
+            w.statements.push("CREATE UNIQUE ${index_of(n.name, r)}")
+        }
+
         for r in n.indexes {
             if there is .Some(t) && t.indexes.any({ o => r.is_like(o) }) { continue }
 
-            let name: str = if r.name == "" { "" } else { "${quoted_name(r.name)} " }
-            w.statements.push(
-                "CREATE INDEX ${name}ON ${quoted_name(n.name)} (${quoted_names(r.columns)})",
-            )
+            w.statements.push("CREATE ${index_of(n.name, r)}")
         }
     }
 

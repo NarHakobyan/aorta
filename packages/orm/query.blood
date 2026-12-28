@@ -21,7 +21,13 @@ pub struct Rel<E, R, F> {
 
 /// The table of a join entity: `from` has what `E` has in `mine`, and `to` what `R` has in
 /// `theirs`.
-priv struct Middle { table: str, from: str, to: str }
+priv struct Middle {
+    table: str,
+    from: str,
+    to: str,
+    /// Leaves out its soft-deleted rows, or empty.
+    kept: sql.Query,
+}
 
 /// For derived code.
 pub fn Rel.new<E: Entity, R: Entity, F>(name: str, mine: str, theirs: str) -> Rel<E, R, F> {
@@ -40,7 +46,12 @@ pub fn Rel.through<E: Entity, M: Entity, R: Entity, F>(
         name: name.clone(),
         mine: mine.clone(),
         theirs: theirs.clone(),
-        middle: .Some(Middle { table: M.table_name(), from: from.clone(), to: to.clone() }),
+        middle: .Some(Middle {
+            table: M.table_name(),
+            from: from.clone(),
+            to: to.clone(),
+            kept: kept_in<M>(M.table_name()),
+        }),
     }
 }
 
@@ -50,6 +61,13 @@ pub struct Condition<E> { priv made: sql.Query }
 
 priv fn column_of(table: str, name: str) -> sql.Query {
     sql"${sql.ident(table)}.${sql.ident(name)}"
+}
+
+/// Leaves out the soft-deleted rows of `E`, whose table is called `table` here. Empty when there
+/// can't be any.
+priv fn kept_in<E: Entity>(table: str) -> sql.Query {
+    let deleted = Entity.deleted_name<E>()
+    if deleted == "" { sql.frag("") } else { sql"${column_of(table, deleted)} IS NULL" }
 }
 
 priv fn compared<E: Entity, T: Column>(name: str, sign: str, value: T) -> Condition<E> {
@@ -141,14 +159,18 @@ priv fn among(column: sql.Query, values: Vec<sql.Val>, inside: bool) -> sql.Quer
 priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
 
 /// Holds for rows related to a row for which `c` holds:
-/// `Post.r().author.has(User.c().email.eq(email))`.
+/// `Post.r().author.has(User.c().email.eq(email))`. Soft-deleted rows don't count.
 pub fn Rel.has<E: Entity, R: Entity, F>(r: Rel<E, R, F>, c: Condition<R>) -> Condition<E> {
+    let table = R.table_name()
     let found =
-        sql"SELECT ${column_of(R.table_name(), r.theirs)} FROM ${sql.ident(R.table_name())} ${sql.where_clause(c.made)}"
+        sql"SELECT ${column_of(table, r.theirs)} FROM ${sql.ident(table)} ${sql.where_all([c.made.clone(), kept_in<R>(table)])}"
 
     let reached = match r.middle {
         .None => found
-        .Some(m) => sql"SELECT ${column_of(m.table, m.from)} FROM ${sql.ident(m.table)} WHERE ${column_of(m.table, m.to)} IN ($found)"
+        .Some(m) => {
+            let joined = [sql"${column_of(m.table, m.to)} IN ($found)", m.kept.clone()]
+            sql"SELECT ${column_of(m.table, m.from)} FROM ${sql.ident(m.table)} ${sql.where_all(joined)}"
+        }
     }
 
     Condition { made: sql"${column_of(E.table_name(), r.mine)} IN ($reached)" }
@@ -214,6 +236,8 @@ pub struct Query<E> {
     priv skip: u64,
     /// The end of the statement that locks the rows, or empty.
     priv locking: sql.Query,
+    /// Whether soft-deleted rows count too.
+    priv deleted_too: bool,
     priv relations: Vec<Loading>,
 }
 
@@ -228,6 +252,7 @@ pub fn Query.new<E: Entity>() -> Query<E> {
         take: .None,
         skip: 0,
         locking: sql.frag(""),
+        deleted_too: false,
         relations: [],
     }
 }
@@ -236,6 +261,19 @@ pub fn Query.new<E: Entity>() -> Query<E> {
 pub fn Query.filter<E: Entity>(move q: Query<E>, c: Condition<E>) -> Query<E> {
     q.conditions.push(c.made.clone())
     q
+}
+
+/// Finds soft-deleted rows too. Relations still leave them out, unless their own query says this.
+pub fn Query.with_deleted<E: Entity>(move q: Query<E>) -> Query<E> {
+    q.deleted_too = true
+    q
+}
+
+/// What has to hold for the rows that `q` finds.
+priv fn conditions_of<E: Entity>(q: Query<E>) -> Vec<sql.Query> {
+    let out = q.conditions.clone()
+    if !q.deleted_too { out.push(kept_in<E>(E.table_name())) }
+    out
 }
 
 /// Loads `relation` with one more query, however many rows there are.
@@ -261,7 +299,7 @@ pub fn Query.with_query<E: Entity, R: Entity, F>(
     q.relations.push(Loading {
         relation: relation.name.clone(),
         which: Which {
-            conditions: which.conditions.clone(),
+            conditions: conditions_of(which),
             orders: which.orders.clone(),
             take: which.take,
             skip: which.skip,
@@ -291,7 +329,12 @@ pub fn Query.order_by<E: Entity, R: Entity, T, F>(
 ) -> Query<E> {
     // Both can be the same table, so the other one needs a name of its own.
     let there = "aorta_there"
-    q.order_sql(sql"(SELECT ${column_of(there, column.name)} FROM ${sql.ident(R.table_name())} AS ${sql.ident(there)} WHERE ${column_of(there, relation.theirs)} = ${column_of(E.table_name(), relation.mine)}) ${in_direction(direction)}")
+    let its_own = [
+        sql"${column_of(there, relation.theirs)} = ${column_of(E.table_name(), relation.mine)}",
+        kept_in<R>(there),
+    ]
+
+    q.order_sql(sql"(SELECT ${column_of(there, column.name)} FROM ${sql.ident(R.table_name())} AS ${sql.ident(there)} ${sql.where_all(its_own)}) ${in_direction(direction)}")
 }
 
 /// Sorts by `how`, which is SQL: `.order_sql(sql"lower(slug) DESC NULLS LAST")`.
@@ -415,13 +458,13 @@ pub fn Query.first<E: Entity + sql.Row>(q: Query<E>) -> Option<E>
 
 /// How many rows there are, whatever the page.
 pub fn Query.count<E: Entity>(q: Query<E>) -> i64 needs { sql.Db } fails { sql.Error } {
-    sql"SELECT count(*) FROM ${sql.ident(E.table_name())} ${sql.where_all(q.conditions)}"
+    sql"SELECT count(*) FROM ${sql.ident(E.table_name())} ${sql.where_all(conditions_of(q))}"
         .scalar<i64>()?
 }
 
 /// Whether there is such a row, whatever the page.
 pub fn Query.exists<E: Entity>(q: Query<E>) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"SELECT EXISTS (SELECT 1 FROM ${sql.ident(E.table_name())} ${sql.where_all(q.conditions)})"
+    sql"SELECT EXISTS (SELECT 1 FROM ${sql.ident(E.table_name())} ${sql.where_all(conditions_of(q))})"
         .scalar<bool>()?
 }
 
@@ -432,7 +475,7 @@ priv fn window_of<E: Entity>(q: Query<E>) -> sql.Query {
 
 /// The statement for `columns` of the rows that `q` finds.
 priv fn selecting<E: Entity>(q: Query<E>, columns: sql.Query, window: sql.Query) -> sql.Query {
-    sql"SELECT $columns FROM ${sql.ident(E.table_name())} ${sql.where_all(q.conditions)} ${sql.order_by(q.orders)} $window ${q.locking}"
+    sql"SELECT $columns FROM ${sql.ident(E.table_name())} ${sql.where_all(conditions_of(q))} ${sql.order_by(q.orders)} $window ${q.locking}"
 }
 
 priv fn found_by<E: Entity + sql.Row>(q: Query<E>, window: sql.Query) -> Vec<E>

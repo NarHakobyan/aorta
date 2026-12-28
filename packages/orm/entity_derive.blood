@@ -73,6 +73,8 @@ priv struct Plan {
     makes_key: bool,
     /// The column that every update writes, or empty.
     updated: str,
+    /// The column that says when a row was soft-deleted, or empty.
+    deleted: str,
     /// The column with the row version, or empty, and what it holds.
     version: str,
     version_ty: Option<std.meta.Ty>,
@@ -380,6 +382,17 @@ priv fn given_by(s: std.meta.Schema, f: std.meta.Field, key: str) -> Given
         return .Never
     }
 
+    if std.meta.attr_bool(f.attrs, "deleted")? {
+        let is_time = std.meta.instance_item(s, f.ty, "std.Option") is .Some(inner)
+            && is_a(s, inner, "std.time.Timestamp")
+        if !is_time {
+            fail refused(f.name, "a `deleted` column is an `Option<std.time.Timestamp>`")
+        }
+        if has_default { fail refused(f.name, "a `deleted` column starts as `NULL`") }
+
+        return .Never
+    }
+
     if std.meta.attr_bool(f.attrs, "version")? {
         if has_default { fail refused(f.name, "a `version` column already has a default") }
         if !is_integer(s, f.ty) { fail refused(f.name, "a row version is an `i32` or an `i64`") }
@@ -423,6 +436,7 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
     let indexes = rules_of(s, "index_together", fields, info.name)?
 
     let updated: str = ""
+    let deleted: str = ""
     let version: str = ""
     let version_ty: Option<std.meta.Ty> = .None
     let columns: Vec<PlannedColumn> = []
@@ -481,6 +495,14 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
 
         let timed = std.meta.attr_bool(f.attrs, "created")?
             || std.meta.attr_bool(f.attrs, "updated")?
+        if std.meta.attr_bool(f.attrs, "deleted")? {
+            if deleted != "" {
+                fail refused(f.name, "only one column can say when a row was soft-deleted")
+            }
+
+            deleted = name.clone()
+        }
+
         let versioned = std.meta.attr_bool(f.attrs, "version")?
         if versioned {
             if version != "" { fail refused(f.name, "only one column can be the row version") }
@@ -520,6 +542,7 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
         key_type: key.ty,
         makes_key,
         updated,
+        deleted,
         version,
         version_ty,
         columns,
@@ -570,6 +593,7 @@ pub fn derive_entity(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                 body("column_for", columns.column_for),
                 body("updated_name", quote { $(plan.updated) }),
                 body("version_name", quote { $(plan.version) }),
+                body("deleted_name", quote { $(plan.deleted) }),
                 body("value_of", columns.value_of),
                 body("keys_of", relations.keys_of),
                 body("wanted", relations.wanted),
@@ -675,7 +699,7 @@ priv fn write_items(
     let delete_where = std.meta.declared_use(s, "aorta.orm.internal.delete_where")?
     let key = plan.key_type
 
-    [
+    let items: Vec<std.meta.Item> = [
         .Struct { name: "${short}.New", fields },
         .Impl {
             trait_def: std.meta.declared_use(s, "aorta.orm.Draft")?,
@@ -710,6 +734,32 @@ priv fn write_items(
             $delete_where::<$me>($first)?
         }),
     ]
+
+    // Every entity has these functions, because a deriver has to write all that it announces. Where
+    // they make no sense nobody can call them, for want of a `NoDeletedColumn`.
+    let nothing = std.meta.named_ty(mut b, std.meta.declared_use(s, "aorta.orm.NoDeletedColumn")?)
+    let never = std.meta.declared_use(s, "aorta.orm.internal.never")?
+    let never_any = std.meta.declared_use(s, "aorta.orm.internal.never_any")?
+    for name in ["soft_delete", "restore"] {
+        let one = std.meta.declared_use(s, "aorta.orm.internal.$name")?
+        let several = std.meta.declared_use(s, "aorta.orm.internal.${name}_where")?
+
+        if plan.deleted == "" {
+            items.push(db_fn(short, name, "key", nothing, truth, [], quote { $never() }))
+            items.push(db_fn(short, "${name}_where", "condition", nothing, number, [], quote {
+                $never_any()
+            }))
+        } else {
+            items.push(db_fn(short, name, "key", key, truth, db, quote {
+                $one::<$me, $key>($first)?
+            }))
+            items.push(db_fn(short, "${name}_where", "condition", condition, number, db, quote {
+                $several::<$me>($first)?
+            }))
+        }
+    }
+
+    items
 }
 
 /// `def<args..>`.
@@ -810,6 +860,7 @@ priv fn table_expr(s: std.meta.Schema, mut b: std.meta.Builder, plan: Plan) -> s
             $(plan.uniques),
             $(plan.indexes),
             [..$links],
+            $(plan.deleted),
         )
     }
 }

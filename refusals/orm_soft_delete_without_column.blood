@@ -1,0 +1,11 @@
+// expect: expected `aorta.orm.NoDeletedColumn`, found `aorta.Id`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note {
+    id: aorta.Id,
+    title: str,
+}
+
+fn remove(id: aorta.Id) -> bool needs { sql.Db } fails { sql.Error } { Note.soft_delete(id)? }

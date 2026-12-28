@@ -1,0 +1,11 @@
+// expect: a `deleted` column is an `Option<std.time.Timestamp>`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note {
+    id: aorta.Id,
+    title: str,
+    @aorta.orm.Entity(deleted: true)
+    deleted: bool,
+}

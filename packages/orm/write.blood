@@ -139,7 +139,8 @@ pub fn Upsert.overwrite<E: Entity, T, F>(move u: Upsert<E>, column: Col<E, T, F>
 }
 
 /// Adds or changes the row, in one step, and answers it whole. Fails with `Usage` without any
-/// [[Upsert.on]] or any [[Upsert.overwrite]].
+/// [[Upsert.on]] or any [[Upsert.overwrite]], and with `UniqueViolation` if a soft-deleted row has
+/// the same primary key.
 pub fn Upsert.row<E: Entity + sql.Row>(u: Upsert<E>) -> E
     needs { sql.Db, std.sys.Random, std.sys.Clock }
     fails { sql.Error, std.os.Errno }
@@ -155,10 +156,15 @@ pub fn Upsert.row<E: Entity + sql.Row>(u: Upsert<E>) -> E
     let sets = [sql"${sql.ident(c)} = excluded.${sql.ident(c)}" for c in u.overwritten]
     sets.append_move(marks_of<E>(u.overwritten))
 
-    the_one(
-        sql"$insert ON CONFLICT (${named_columns(u.targets)}) DO UPDATE ${sql.set_all(sets)} RETURNING ${columns_of<E>()}"
-            .returning_all<E>()?,
-    )?
+    // The rule only counts rows that aren't soft-deleted, and PostgreSQL has to be told so to find
+    // it. A primary key counts them all, but such a row is still not to be changed.
+    let table = Entity.table_name<E>()
+    let counted = sql.where_clause(kept_in<E>(table))
+    let rows =
+        sql"$insert ON CONFLICT (${named_columns(u.targets)}) $counted DO UPDATE ${sql.set_all(sets)} $counted RETURNING ${columns_of<E>()}"
+            .returning_all<E>()?
+
+    rows.try_remove(0) ?? fail sql.Error.UniqueViolation
 }
 
 /// What every change of a row writes besides the columns `named`.
@@ -197,6 +203,65 @@ pub fn aorta.orm.internal.delete_where<E: Entity>(condition: Condition<E>) -> i6
     fails { sql.Error }
 {
     sql"DELETE FROM ${sql.ident(Entity.table_name<E>())} ${only_where(condition.made)?}".exec()?
+}
+
+/// Stands for the key and the condition of an entity without a `deleted` column, so that its rows
+/// can't be soft-deleted.
+pub struct NoDeletedColumn { priv nothing: () }
+
+/// For derived code: stands for what an entity can't do.
+pub fn aorta.orm.internal.never() -> bool { false }
+
+/// For derived code: like [[aorta.orm.internal.never]], for several rows.
+pub fn aorta.orm.internal.never_any() -> i64 { 0 }
+
+/// For derived code: `Post.soft_delete(id)`.
+pub fn aorta.orm.internal.soft_delete<E: Entity, K: Column>(key: K) -> bool
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    aorta.orm.internal.soft_delete_where<E>(with_key_of<E, K>(key))? > 0
+}
+
+/// For derived code: `Post.soft_delete_where(condition)`.
+pub fn aorta.orm.internal.soft_delete_where<E: Entity>(condition: Condition<E>) -> i64
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    marked_deleted<E>(condition, sql"now()", sql"IS NULL")?
+}
+
+/// For derived code: `Post.restore(id)`.
+pub fn aorta.orm.internal.restore<E: Entity, K: Column>(key: K) -> bool
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    aorta.orm.internal.restore_where<E>(with_key_of<E, K>(key))? > 0
+}
+
+/// For derived code: `Post.restore_where(condition)`.
+pub fn aorta.orm.internal.restore_where<E: Entity>(condition: Condition<E>) -> i64
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    marked_deleted<E>(condition, sql"NULL", sql"IS NOT NULL")?
+}
+
+/// Writes `when` as the time of deletion of those rows where it `was`.
+priv fn marked_deleted<E: Entity>(
+    condition: Condition<E>,
+    when: sql.Query,
+    was: sql.Query,
+) -> i64 needs { sql.Db } fails { sql.Error } {
+    let _ = only_where(condition.made)?
+
+    let table = Entity.table_name<E>()
+    let deleted = Entity.deleted_name<E>()
+    let sets: Vec<sql.Query> = [sql"${sql.ident(deleted)} = $when"]
+    sets.append_move(marks_of<E>([]))
+
+    let wanted = [condition.made.clone(), sql"${column_of(table, deleted)} $was"]
+    sql"UPDATE ${sql.ident(table)} ${sql.set_all(sets)} ${sql.where_all(wanted)}".exec()?
 }
 
 priv fn with_key_of<E: Entity, K: Column>(key: K) -> Condition<E> {
@@ -300,7 +365,9 @@ priv fn changing<E: Entity, V>(c: Change<E, V>) -> sql.Query fails { sql.Error }
     sets.append_move(marks_of<E>(c.names))
     if sets.is_empty() { fail sql.Error.Usage }
 
-    sql"UPDATE ${sql.ident(Entity.table_name<E>())} ${sql.set_all(sets)} ${only_where(c.condition)?}"
+    let table = Entity.table_name<E>()
+    let _ = only_where(c.condition)?
+    sql"UPDATE ${sql.ident(table)} ${sql.set_all(sets)} ${sql.where_all([c.condition.clone(), kept_in<E>(table)])}"
 }
 
 /// A [[Change]] of a row that has to have an expected version still.

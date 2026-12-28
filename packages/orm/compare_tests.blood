@@ -675,6 +675,7 @@ test "what no entity can describe is left alone and listed" {
                 CREATE INDEX posts_slug_lower ON posts (lower(slug));
                 CREATE INDEX posts_unseen ON posts (views) WHERE views = 0;
                 CREATE INDEX posts_views_down ON posts (views DESC);
+                CREATE UNIQUE INDEX posts_one_unseen ON posts (user_id) WHERE views IS NULL;
                 ALTER TABLE posts ADD CONSTRAINT posts_views_positive CHECK (views >= 0);
                 CREATE FUNCTION nothing() RETURNS trigger LANGUAGE plpgsql AS $$$$ BEGIN RETURN NEW; END $$$$;
                 CREATE TRIGGER posts_nothing BEFORE INSERT ON posts FOR EACH ROW EXECUTE FUNCTION nothing();
@@ -690,13 +691,62 @@ test "what no entity can describe is left alone and listed" {
             for name in [
                 "posts.search", "posts.number", "posts_by_search",
                 "forgotten", "popular",
-                "posts_slug_lower", "posts_unseen", "posts_views_down",
+                "posts_slug_lower", "posts_unseen", "posts_views_down", "posts_one_unseen",
                 "posts_views_positive", "posts_nothing",
             ] {
                 assert found.left_alone.any({ l => l.contains(name) })
             }
 
-            assert found.left_alone.len() == 10
+            assert found.left_alone.len() == 11
+        }
+    }
+}
+
+/// `tables()`, where posts can be soft-deleted: `deleted` is the column that says so.
+priv fn with_deleted_posts(deleted: str) -> Vec<Table> {
+    let out = tables()
+    out[2].columns.push(plain(deleted, "timestamp with time zone"))
+    out[2].deleted = deleted.clone()
+    for r in mut out[2].uniques { r.while_null = deleted.clone() }
+
+    out
+}
+
+test "unique rules follow a table whose rows can be soft-deleted" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let renamed = with_deleted_posts("removed_at")
+            edit_column(mut renamed, "posts", "removed_at", { mut c => c.was = "deleted_at" })
+
+            // It can't be said anymore, then under another name, and then not at all.
+            let kept = with_deleted_posts("removed_at")
+            kept[2].deleted = ""
+            for r in mut kept[2].uniques { r.while_null = "" }
+
+            let all: Vec<Migration> = [next([], tables(), "first")?]
+            let _ = migrate(all)?
+
+            for w in [with_deleted_posts("deleted_at"), renamed, kept, tables()] {
+                let before = shape(db.schema)?
+                all.push(next(all, w, "step_${all.len()}")?)
+                assert migrate(all)? == 1
+
+                let left = compare(w, all)?
+                assert left.up == [] && left.left_alone.is_empty()
+                let after = shape(db.schema)?
+
+                assert revert(all)? is .Some(_)
+                assert shape(db.schema)? == before
+                assert migrate(all)? == 1
+                assert shape(db.schema)? == after
+            }
+
+            assert all[1].up.contains("WHERE \"deleted_at\" IS NULL")
+            assert !all[2].up.contains("INDEX")
+            assert all[3].up.contains("UNIQUE") && all[3].up.contains("DROP INDEX")
         }
     }
 }
