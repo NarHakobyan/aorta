@@ -3,12 +3,20 @@ namespace aorta.orm
 
 /// One change to the tables, and how to undo it. Versions count up from 1. Never change a migration
 /// that has run anywhere: add a new one.
-pub struct Migration { pub version: i64, pub name: str, pub up: str, pub down: str }
+pub struct Migration {
+    pub version: i64,
+    pub name: str,
+    pub up: str,
+    pub down: str,
+}
 
-/// Runs those of `migrations` that haven't run yet, oldest first, and answers how many. Each one runs
-/// whole or not at all. Fails with `MigrationMismatch` if one that has run was changed since.
+/// Runs those of `migrations` that haven't run yet, oldest first, and answers how many. Each one
+/// runs whole or not at all. Fails with `MigrationMismatch` if one that has run was changed since.
 pub fn migrate(migrations: Vec<Migration>) -> u64 needs { sql.Db } fails { sql.Error } {
-    sql.migrate([sql.Migration { version: m.version, name: m.name.clone(), up: m.up.clone() } for m in migrations])?
+    sql.migrate([
+        sql.Migration { version: m.version, name: m.name.clone(), up: m.up.clone() }
+        for m in migrations
+    ])?
 }
 
 /// The versions that have run, oldest first.
@@ -18,18 +26,25 @@ pub fn applied() -> Vec<i64> needs { sql.Db } fails { sql.Error } {
 }
 
 /// Whether `sql.migrate` ever ran here: it makes this table the first time.
-priv fn has_migrated() -> bool needs { sql.Db } fails { sql.Error } { sql"SELECT to_regclass('schema_migrations') IS NOT NULL".scalar<bool>()? }
+priv fn has_migrated() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT to_regclass('schema_migrations') IS NOT NULL".scalar<bool>()?
+}
 
 /// Undoes the newest migration that has run, whole or not at all, and answers its name, or `.None`
 /// when none has.
 pub fn revert(migrations: Vec<Migration>) -> Option<str> needs { sql.Db } fails { sql.Error } {
     let versions = applied()?
     if versions.is_empty() { return .None }
+
     let last = versions[versions.len() - 1]
-    let .Some(newest) = migrations.find({ m => m.version == last }) else { fail sql.Error.MigrationMismatch { version: last } }
-    // PostgreSQL runs a script of several statements as one transaction, and finds their ends itself.
-    // The line break ends a comment that `down` may stop with.
+    let .Some(newest) = migrations.find({ m => m.version == last }) else {
+        fail sql.Error.MigrationMismatch { version: last }
+    }
+
+    // PostgreSQL runs a script of several statements as one transaction, and finds their ends
+    // itself. The line break ends a comment that `down` may stop with.
     sql.exec_script("${newest.down}\n;\nDELETE FROM schema_migrations WHERE version = $last")?
+
     .Some(newest.name.clone())
 }
 
@@ -40,8 +55,8 @@ pub fn Migration.file_name(m: Migration) -> str {
     "${number}_${m.name}.blood"
 }
 
-/// The text of that file: a function in the namespace `space`, named like the migration, that answers a
-/// `type_name`, which has the fields of a [[Migration]].
+/// The text of that file: a function in the namespace `space`, named like the migration, that
+/// answers a `type_name`, which has the fields of a [[Migration]].
 pub fn Migration.source(m: Migration, space: str, type_name: str) -> str {
     let text = """
         namespace $space
@@ -59,6 +74,7 @@ pub fn Migration.source(m: Migration, space: str, type_name: str) -> str {
             }
         }
         """
+
     "$text\n"
 }
 

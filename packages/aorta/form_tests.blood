@@ -14,21 +14,35 @@ service Desk2 {
 layer Desk2.Fake: Desk2 needs { Refusals } {
     fn profile(req: http.Request) -> str fails { Refused } {
         let form = read_form<Profile>(req)?
-        let files = [("${f.field} ${f.filename} ${f.content_type} ${f.bytes.len()}") for f in form.files]
+        let files = [
+            ("${f.field} ${f.filename} ${f.content_type} ${f.bytes.len()}")
+            for f in form.files
+        ]
+
         "${form.value} ${std.text.join(files, "|")}"
     }
 }
 
 layer App.Desk2: App {
-    fn guards() -> Guards fails { GuardError } { Guards.new(Desk2.Http.contract(), Desk2.access_rules())? }
-    fn run(mut call: Call) { provide { RequestScope(call.scope()), Desk2.Fake, Desk2.Http.App } { call.run() } }
+    fn guards() -> Guards fails { GuardError } {
+        Guards.new(Desk2.Http.contract(), Desk2.access_rules())?
+    }
+
+    fn run(mut call: Call) {
+        provide { RequestScope(call.scope()), Desk2.Fake, Desk2.Http.App } { call.run() }
+    }
 }
 
-priv fn send(content_type: str, body: str) -> http.TestRes fails { GuardError, http.RouteConflict } {
-    provide { Authenticator.Spelled, App.Desk2 } { call(http.TestReq.post("/profile").body_text(body).header("Content-Type", content_type))? }
+priv fn send(content_type: str, body: str) -> http.TestRes
+    fails { GuardError, http.RouteConflict }
+{
+    provide { Authenticator.Spelled, App.Desk2 } {
+        call(http.TestReq.post("/profile").body_text(body).header("Content-Type", content_type))?
+    }
 }
 
-const FORM: str = "--XX\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nAda\r\n--XX\r\nContent-Disposition: form-data; name=\"age\"\r\n\r\n36\r\n--XX\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\nline1\r\n--X line2\r\n--XX--\r\n"
+const FORM: str =
+    "--XX\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nAda\r\n--XX\r\nContent-Disposition: form-data; name=\"age\"\r\n\r\n36\r\n--XX\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\nline1\r\n--X line2\r\n--XX--\r\n"
 
 test "a form with a file is read into its fields and files" {
     let res = send("multipart/form-data; boundary=XX", FORM)?
@@ -37,11 +51,16 @@ test "a form with a file is read into its fields and files" {
 }
 
 test "the same route takes JSON, without files" {
-    assert send("application/json", r#"{"name":"Ada","age":36}"#)?.body_text()? == "${Profile { name: "Ada", age: 36 }} "
+    assert send("application/json", r#"{"name":"Ada","age":36}"#)?.body_text()?
+        == "${Profile { name: "Ada", age: 36 }} "
 }
 
 test "form fields are validated like any other input" {
-    let res = send("multipart/form-data; boundary=\"XX\"", FORM.replace("36", "old").replace("name=\"name\"", "name=\"nick\""))?
+    let res = send(
+        "multipart/form-data; boundary=\"XX\"",
+        FORM.replace("36", "old").replace("name=\"name\"", "name=\"nick\""),
+    )?
+
     assert res.status == 422
     assert [e.field.clone() for e in res.json<Refusal>()?.errors] == ["name", "age", "nick"]
 }
@@ -50,7 +69,10 @@ test "a broken form is refused, not guessed at" {
     for (kind, body) in [
         ("multipart/form-data", FORM),
         ("multipart/form-data; boundary=YY", FORM),
-        ("multipart/form-data; boundary=XX", "--XX\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nAda"),
+        (
+            "multipart/form-data; boundary=XX",
+            "--XX\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nAda",
+        ),
         ("multipart/form-data; boundary=XX", "--XX\r\n\r\nAda\r\n--XX--"),
         ("text/plain", "Ada"),
     ] {
@@ -63,13 +85,20 @@ test "no damaged form can stop the server" {
     let bytes = std.bytes.of_str(FORM)
     for cut in 0..bytes.len() {
         let _ = send("multipart/form-data; boundary=XX", std.bytes.to_str(bytes[0..cut])?)?
+
         for swap in ["\r", "\n", "-", "\"", ";", ":", "="] {
             let damaged = bytes.clone()
             damaged[cut] = swap.byte(0)
             let _ = send("multipart/form-data; boundary=XX", std.bytes.to_str(damaged)?)?
         }
     }
-    for kind in ["multipart/form-data; boundary=", "multipart/form-data; boundary=\"", "multipart/form-data;boundary", "multipart/form-data; boundary=\"\""] {
+
+    for kind in [
+        "multipart/form-data; boundary=",
+        "multipart/form-data; boundary=\"",
+        "multipart/form-data;boundary",
+        "multipart/form-data; boundary=\"\"",
+    ] {
         let _ = send(kind, FORM)?
     }
 }

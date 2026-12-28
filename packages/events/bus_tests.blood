@@ -5,15 +5,20 @@ test "an event waits for its transaction's commit" {
         let pool = test_pool()?
         defer pool.close()
         let lines = no_lines()
+
         provide { Diary.Kept(lines), sql.pg.Pooled(pool), EventBus.Transactional, WritesDown } {
-            sql.tx_write({ mut tx => provide { sql.InTx(tx.id()) } {
-                publish(Noted { text: "a" })
-                deliver()
-                Diary.add("still inside")
-            } }) ?? Diary.add("failed")
+            sql.tx_write({ mut tx =>
+                provide { sql.InTx(tx.id()) } {
+                    publish(Noted { text: "a" })
+                    deliver()
+                    Diary.add("still inside")
+                }
+            }) ?? Diary.add("failed")
+
             deliver()
             deliver()
         }
+
         assert lines_of(move lines) == ["still inside", "heard a"]
     }
 }
@@ -23,11 +28,13 @@ test "an event outside a transaction is ready at once" {
         let pool = test_pool()?
         defer pool.close()
         let lines = no_lines()
+
         provide { Diary.Kept(lines), sql.pg.Pooled(pool), EventBus.Transactional, WritesDown } {
             publish(Noted { text: "a" })
             Diary.add("not yet")
             deliver()
         }
+
         assert lines_of(move lines) == ["not yet", "heard a"]
     }
 }
@@ -37,15 +44,21 @@ test "a rollback forgets the transaction's events and no others" {
         let pool = test_pool()?
         defer pool.close()
         let lines = no_lines()
+
         provide { Diary.Kept(lines), sql.pg.Pooled(pool), EventBus.Transactional, WritesDown } {
             publish(Noted { text: "before" })
-            sql.tx_write({ mut tx => provide { sql.InTx(tx.id()) } {
-                publish(Noted { text: "inside" })
-                fail Stopped {}
-            } }) catch { Stopped {} => Diary.add("stopped"), e => Diary.add("failed: $e") }
+
+            sql.tx_write({ mut tx =>
+                provide { sql.InTx(tx.id()) } {
+                    publish(Noted { text: "inside" })
+                    fail Stopped {}
+                }
+            }) catch { Stopped {} => Diary.add("stopped"), e => Diary.add("failed: $e") }
+
             publish(Noted { text: "after" })
             deliver()
         }
+
         assert lines_of(move lines) == ["stopped", "heard before", "heard after"]
     }
 }
@@ -55,15 +68,28 @@ test "a commit that fails forgets the events" {
         let pool = test_pool()?
         defer pool.close()
         let lines = no_lines()
+
         provide { Diary.Kept(lines), sql.pg.Pooled(pool), EventBus.Transactional, WritesDown } {
-            sql.tx_write({ mut tx => provide { sql.InTx(tx.id()) } {
-                // PostgreSQL only checks a deferred rule when the transaction commits.
-                let _ = sql.exec("CREATE TEMP TABLE numbers (n int UNIQUE DEFERRABLE INITIALLY DEFERRED) ON COMMIT DROP", [])?
-                let _ = sql.exec("INSERT INTO numbers VALUES (1), (1)", [])?
-                publish(Noted { text: "a" })
-            } }) catch { sql.Error.UniqueViolation => Diary.add("refused"), e => Diary.add("failed: $e") }
+            sql.tx_write({ mut tx =>
+                provide { sql.InTx(tx.id()) } {
+                    // PostgreSQL only checks a deferred rule when the transaction commits.
+                    let _ = sql.exec(
+                        "CREATE TEMP TABLE numbers (n int UNIQUE DEFERRABLE INITIALLY DEFERRED) ON COMMIT DROP",
+                        [],
+                    )?
+
+                    let _ = sql.exec("INSERT INTO numbers VALUES (1), (1)", [])?
+
+                    publish(Noted { text: "a" })
+                }
+            }) catch {
+                sql.Error.UniqueViolation => Diary.add("refused")
+                e => Diary.add("failed: $e")
+            }
+
             deliver()
         }
+
         assert lines_of(move lines) == ["refused"]
     }
 }
@@ -73,31 +99,41 @@ test "a rollback leaves an independent transaction's events alone" {
         let pool = test_pool()?
         defer pool.close()
         let lines = no_lines()
+
         provide { Diary.Kept(lines), sql.pg.Pooled(pool), EventBus.Transactional, WritesDown } {
             sql.tx_write({ mut _outer =>
                 publish(Noted { text: "outer" })
+
                 sql.tx_write({ mut _inner =>
                     publish(Noted { text: "inner" })
                     fail Stopped {}
                 }) catch { Stopped {} => Diary.add("stopped"), e => fail e }
+
                 publish(Noted { text: "outer again" })
             }) ?? Diary.add("failed")
+
             deliver()
         }
+
         assert lines_of(move lines) == ["stopped", "heard outer", "heard outer again"]
     }
 }
 
-fn publish_in_part(text: str) needs { sql.Db, EventBus } fails { sql.Error } { sql.savepoint({ => publish(Noted { text: text.clone() }) })? }
+fn publish_in_part(text: str) needs { sql.Db, EventBus } fails { sql.Error } {
+    sql.savepoint({ => publish(Noted { text: text.clone() }) })?
+}
 
-// `savepoint` doesn't compile right where a transaction's `InTx` is provided, so this has a function of its own.
+// `savepoint` doesn't compile right where a transaction's `InTx` is provided, so this has a
+// function of its own.
 fn publish_in_parts() needs { sql.Db, EventBus, Diary } fails { sql.Error } {
     publish(Noted { text: "first" })
+
     sql.savepoint({ =>
         publish(Noted { text: "undone" })
         publish_in_part("undone with it")?
         fail Stopped {}
     }) catch { Stopped {} => Diary.add("stopped"), e => fail e }
+
     publish_in_part("kept")?
     publish(Noted { text: "last" })
 }
@@ -107,20 +143,30 @@ test "undoing part of a transaction forgets the events of that part" {
         let pool = test_pool()?
         defer pool.close()
         let lines = no_lines()
+
         provide { Diary.Kept(lines), sql.pg.Pooled(pool), EventBus.Transactional, WritesDown } {
-            sql.tx_write({ mut tx => provide { sql.InTx(tx.id()) } { publish_in_parts()? } }) ?? Diary.add("failed")
+            sql.tx_write({ mut tx =>
+                provide { sql.InTx(tx.id()) } { publish_in_parts()? }
+            }) ?? Diary.add("failed")
+
             deliver()
         }
+
         assert lines_of(move lines) == ["stopped", "heard first", "heard kept", "heard last"]
     }
 }
 
 fn publish_while_reading() needs { sql.Db, EventBus, Diary } fails { sql.Error } {
-    sql.tx_with(.ReadOnly, { mut tx => provide { sql.InTx(tx.id()) } { publish_in_parts()? } })?
-    sql.tx_with(.ReadOnly, { mut tx => provide { sql.InTx(tx.id()) } {
-        publish(Noted { text: "rolled back" })
-        fail Stopped {}
-    } }) catch { Stopped {} => Diary.add("stopped again"), e => fail e }
+    sql.tx_with(.ReadOnly, { mut tx =>
+        provide { sql.InTx(tx.id()) } { publish_in_parts()? }
+    })?
+
+    sql.tx_with(.ReadOnly, { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            publish(Noted { text: "rolled back" })
+            fail Stopped {}
+        }
+    }) catch { Stopped {} => Diary.add("stopped again"), e => fail e }
 }
 
 test "it works beneath the layers that log queries and forbid writes" {
@@ -128,10 +174,25 @@ test "it works beneath the layers that log queries and forbid writes" {
         let pool = test_pool()?
         defer pool.close()
         let lines = no_lines()
-        provide { Diary.Kept(lines), sql.pg.Pooled(pool), EventBus.Transactional, sql.SlowLog(0), sql.ReadOnly, WritesDown } {
+
+        provide {
+            Diary.Kept(lines),
+            sql.pg.Pooled(pool),
+            EventBus.Transactional,
+            sql.SlowLog(0),
+            sql.ReadOnly,
+            WritesDown,
+        } {
             publish_while_reading() ?? Diary.add("failed")
             deliver()
         }
-        assert lines_of(move lines) == ["stopped", "stopped again", "heard first", "heard kept", "heard last"]
+
+        assert lines_of(move lines) == [
+            "stopped",
+            "stopped again",
+            "heard first",
+            "heard kept",
+            "heard last",
+        ]
     }
 }

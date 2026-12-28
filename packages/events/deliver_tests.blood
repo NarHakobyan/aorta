@@ -4,15 +4,21 @@ namespace aorta.events
 @derive(std.Json, Copy, Eq, Show)
 struct Step { number: u64, last: u64 }
 
-impl Event for Step { fn event_name() -> str { "Step" } }
+impl Event for Step {
+    fn event_name() -> str { "Step" }
+}
 
 layer TakesSteps: EventHandlers needs { EventHandlers, EventBus, Diary } {
     fn handle(e: Envelope) {
         if e.name == "Step" {
             let step = std.json.decode<Step>(e.body) ?? Step { number: 0, last: 0 }
             Diary.add("${step.number}")
-            if step.number < step.last { publish(Step { number: step.number + 1, last: step.last }) }
+
+            if step.number < step.last {
+                publish(Step { number: step.number + 1, last: step.last })
+            }
         }
+
         EventHandlers.handle(e)
     }
 }
@@ -21,12 +27,14 @@ layer TakesSteps: EventHandlers needs { EventHandlers, EventBus, Diary } {
 fn walked(last: u64) -> (u64, Vec<str>) needs { std.sys.Clock } {
     let lines = no_lines()
     let buffer = log.Ring.Buffer.new(8)
+
     provide { std.Log.Null, log.Ring(buffer) } {
         provide { Diary.Kept(lines), EventBus.Live, TakesSteps } {
             publish(Step { number: 1, last })
             deliver()
         }
     }
+
     (lines_of(move lines).len(), logged(move buffer))
 }
 
@@ -44,22 +52,28 @@ test "a chain of events ends after 16 steps, with one line in the log" {
 test "an event that nobody delivers is logged by name, without what it says" {
     provide { std.sys.Clock.Fixed } {
         let buffer = log.Ring.Buffer.new(8)
+
         provide { std.Log.Null, log.Ring(buffer) } {
             provide { EventBus.Live } { publish(Noted { text: "secret" }) }
         }
-        assert logged(move buffer) == ["event never delivered: call aorta.events.deliver() event=Noted"]
+
+        assert logged(move buffer) == [
+            "event never delivered: call aorta.events.deliver() event=Noted",
+        ]
     }
 }
 
 test "an event without a handler is no error" {
     provide { std.sys.Clock.Fixed } {
         let buffer = log.Ring.Buffer.new(8)
+
         provide { std.Log.Null, log.Ring(buffer) } {
             provide { EventBus.Live } {
                 publish(Noted { text: "a" })
                 deliver()
             }
         }
+
         assert logged(move buffer) == []
     }
 }
@@ -68,26 +82,42 @@ test "an event without a handler is no error" {
 layer Replies: EventHandlers needs { EventHandlers, EventBus, Diary, sql.Db } {
     fn handle(e: Envelope) {
         if text_of(e) == "question" {
-            sql.tx_write({ mut tx => provide { sql.InTx(tx.id()) } {
-                publish(Noted { text: "answer" })
-                deliver_nothing_yet()
-            } }) ?? Diary.add("failed")
+            sql.tx_write({ mut tx =>
+                provide { sql.InTx(tx.id()) } {
+                    publish(Noted { text: "answer" })
+                    deliver_nothing_yet()
+                }
+            }) ?? Diary.add("failed")
         }
+
         EventHandlers.handle(e)
     }
 }
 
-fn deliver_nothing_yet() needs { EventBus, Diary } { if !EventBus.take_ready().is_empty() { Diary.add("too early") } }
+fn deliver_nothing_yet() needs { EventBus, Diary } {
+    if !EventBus.take_ready().is_empty() { Diary.add("too early") }
+}
 
 test "a handler can have a transaction of its own" {
     provide { std.sys.Host, std.Log.Null } {
         let pool = test_pool()?
         defer pool.close()
         let lines = no_lines()
-        provide { Diary.Kept(lines), sql.pg.Pooled(pool), EventBus.Transactional, WritesDown, Replies } {
-            sql.tx_write({ mut tx => provide { sql.InTx(tx.id()) } { publish(Noted { text: "question" }) } }) ?? Diary.add("failed")
+
+        provide {
+            Diary.Kept(lines),
+            sql.pg.Pooled(pool),
+            EventBus.Transactional,
+            WritesDown,
+            Replies,
+        } {
+            sql.tx_write({ mut tx =>
+                provide { sql.InTx(tx.id()) } { publish(Noted { text: "question" }) }
+            }) ?? Diary.add("failed")
+
             deliver()
         }
+
         assert lines_of(move lines) == ["heard question", "heard answer"]
     }
 }
@@ -103,11 +133,13 @@ service StockCommands { fn restock(number: u64) fails { sql.Error } }
 
 layer StockCommands.Live: StockCommands needs { sql.Db, EventBus } {
     fn restock(number: u64) fails { sql.Error } {
-        sql.tx_write({ mut tx => provide { sql.InTx(tx.id()) } {
-            let _ = sql.exec("SELECT 1", [])?
-            publish(Restocked { number })
-            if number == 0 { fail sql.Error.Constraint }
-        } })?
+        sql.tx_write({ mut tx =>
+            provide { sql.InTx(tx.id()) } {
+                let _ = sql.exec("SELECT 1", [])?
+                publish(Restocked { number })
+                if number == 0 { fail sql.Error.Constraint }
+            }
+        })?
     }
 }
 
@@ -124,7 +156,9 @@ layer Restocking.Live: Restocking needs { StockCommands, Diary } {
 }
 
 fn sell(number: u64) needs { sql.Db, EventBus } fails { sql.Error } {
-    sql.tx_write({ mut tx => provide { sql.InTx(tx.id()) } { publish(Sold { number }) } })?
+    sql.tx_write({ mut tx =>
+        provide { sql.InTx(tx.id()) } { publish(Sold { number }) }
+    })?
 }
 
 test "an event handler can run a command, which publishes in turn" {
@@ -133,15 +167,26 @@ test "an event handler can run a command, which publishes in turn" {
         defer pool.close()
         let lines = no_lines()
         let buffer = log.Ring.Buffer.new(8)
+
         provide { log.Ring(buffer) } {
-            provide { Diary.Kept(lines), sql.pg.Pooled(pool), EventBus.Transactional, StockCommands.Live, Restocking.Live, Restocking.Handler } {
+            provide {
+                Diary.Kept(lines),
+                sql.pg.Pooled(pool),
+                EventBus.Transactional,
+                StockCommands.Live,
+                Restocking.Live,
+                Restocking.Handler,
+            } {
                 sell(3) ?? Diary.add("failed")
                 sell(0) ?? Diary.add("failed")
                 deliver()
             }
         }
+
         assert lines_of(move lines) == ["restocked 3"]
-        assert logged(move buffer) == ["event handler failed handler=Restocking.sold event=aorta.events.Sold error=Error.Constraint"]
+        assert logged(move buffer) == [
+            "event handler failed handler=Restocking.sold event=aorta.events.Sold error=Error.Constraint",
+        ]
     }
 }
 
@@ -150,15 +195,21 @@ test "only events of finished transactions count as never delivered" {
         let pool = test_pool()?
         defer pool.close()
         let buffer = log.Ring.Buffer.new(8)
+
         provide { log.Ring(buffer) } {
             provide { sql.pg.Pooled(pool), EventBus.Transactional } {
                 sell(1) catch { e => std.Log.error("$e") }
+
                 sql.tx_write({ mut _tx =>
                     publish(Noted { text: "rolled back" })
                     fail Stopped {}
                 }) catch { Stopped {} => std.Log.error("stopped"), e => std.Log.error("$e") }
             }
         }
-        assert logged(move buffer) == ["stopped", "event never delivered: call aorta.events.deliver() event=aorta.events.Sold"]
+
+        assert logged(move buffer) == [
+            "stopped",
+            "event never delivered: call aorta.events.deliver() event=aorta.events.Sold",
+        ]
     }
 }

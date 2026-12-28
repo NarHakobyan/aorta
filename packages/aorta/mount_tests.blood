@@ -59,13 +59,27 @@ layer Site.Fake: Site needs { Reports, Drafts } {
 }
 
 layer App.Site: App {
-    fn guards() -> Guards fails { GuardError } { Guards.new(Site.Http.contract(), Site.access_rules())? }
+    fn guards() -> Guards fails { GuardError } {
+        Guards.new(Site.Http.contract(), Site.access_rules())?
+    }
+
     fn run(mut call: Call) {
-        provide { RequestScope(call.scope()), Reports.Fake, Drafts.Fake, Site.Fake, Site.Http.App } { call.run() }
+        provide {
+            RequestScope(call.scope()),
+            Reports.Fake,
+            Drafts.Fake,
+            Site.Fake,
+            Site.Http.App,
+        } {
+            call.run()
+        }
     }
 }
 
-priv fn anonymous(path: str) -> u16 needs { App, Authenticator } fails { GuardError, http.RouteConflict } {
+priv fn anonymous(path: str) -> u16
+    needs { App, Authenticator }
+    fails { GuardError, http.RouteConflict }
+{
     call(http.TestReq.get(path))?.status
 }
 
@@ -120,14 +134,30 @@ service Company {
 
 layer Company.Fake: Company needs { Drafts, Team } {
     fn drafts(mut r: http.At<Drafts.Http.Routes>) -> http.Response { Drafts.Http.handle(mut r) }
-    fn team(team: str, mut r: http.At<Team.Http.Routes>) -> http.Response { Team.Http.handle(mut r) }
+
+    fn team(team: str, mut r: http.At<Team.Http.Routes>) -> http.Response {
+        Team.Http.handle(mut r)
+    }
+
     fn list() -> str { "company" }
 }
 
 layer App.Company: App {
-    fn guards() -> Guards fails { GuardError } { Guards.new(Company.Http.contract(), Company.access_rules())? }
+    fn guards() -> Guards fails { GuardError } {
+        Guards.new(Company.Http.contract(), Company.access_rules())?
+    }
+
     fn run(mut call: Call) {
-        provide { RequestScope(call.scope()), Reports.Fake, Drafts.Fake, Team.Fake, Company.Fake, Company.Http.App } { call.run() }
+        provide {
+            RequestScope(call.scope()),
+            Reports.Fake,
+            Drafts.Fake,
+            Team.Fake,
+            Company.Fake,
+            Company.Http.App,
+        } {
+            call.run()
+        }
     }
 }
 
@@ -139,8 +169,10 @@ test "rules survive a mount inside a mount" {
         assert anonymous("/teams/red")? == 401
         assert anonymous("/teams/red/reports")? == 401
         assert anonymous("/teams/red/reports/1")? == 200
+
         assert call(http.TestReq.get("/teams/red").bearer("bob:"))?.body_text()? == "team"
         assert call(http.TestReq.get("/teams/red/reports").bearer("bob:"))?.status == 403
-        assert call(http.TestReq.get("/teams/red/reports").bearer("ada:admin"))?.body_text()? == "reports"
+        assert call(http.TestReq.get("/teams/red/reports").bearer("ada:admin"))?.body_text()?
+            == "reports"
     }
 }

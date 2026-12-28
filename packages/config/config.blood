@@ -5,23 +5,32 @@ namespace aorta.config
 /// neither file has to exist. A setting `db_host` is `db_host` in TOML and `DB_HOST` in the others.
 ///
 /// Fails with every missing or invalid setting at once, naming each but never showing its value.
-pub fn load<C: config.Config>(path: str) -> C needs { std.sys.Fs, std.sys.Env } fails { config.Error } {
+pub fn load<C: config.Config>(path: str) -> C
+    needs { std.sys.Fs, std.sys.Env }
+    fails { config.Error }
+{
     config.Loader.new()
         .with_toml_file(path, true)
         .with_snapshot(dotenv()?)
-        .with_snapshot(config.Snapshot.from_pairs(named_as_settings(std.sys.Env.vars()), "environment"))
+        .with_snapshot(
+            config.Snapshot.from_pairs(named_as_settings(std.sys.Env.vars()), "environment"),
+        )
         .decode<C>()?
 }
 
 priv fn dotenv() -> config.Snapshot needs { std.sys.Fs } fails { config.Error } {
     if !(std.sys.Fs.exists(".env") ?? true) { return config.Snapshot.new() }
+
     // Read it once more on failure, for `config`'s own report of what's wrong with the file.
     let text = std.sys.Fs.read_text(".env") catch { _ => return config.load_dotenv_file(".env")? }
     let pairs = [(e.key.clone(), e.value.clone()) for e in config.dotenv.parse(text, ".env")?]
+
     config.Snapshot.from_pairs(named_as_settings(pairs), ".env")
 }
 
-priv fn named_as_settings(pairs: Vec<(str, str)>) -> Vec<(str, str)> { [(std.text.ascii_lower_str(p.0), p.1.clone()) for p in pairs] }
+priv fn named_as_settings(pairs: Vec<(str, str)>) -> Vec<(str, str)> {
+    [(std.text.ascii_lower_str(p.0), p.1.clone()) for p in pairs]
+}
 
 /// A length of time in a setting: `90`, `90s`, `15m`, `2h` or `1d`.
 @derive(Copy, Eq, Show)
@@ -32,13 +41,19 @@ pub fn Seconds.parse(text: str) -> Option<Seconds> {
     let units: [(str, u64); 4] = [("s", 1), ("m", 60), ("h", 3600), ("d", 86400)]
     let digits: str = text.clone()
     let scale: u64 = 1
+
     for (unit, seconds) in units {
         if text.ends_with(unit) {
             digits = text[0..text.len() - 1].clone()
             scale = seconds
         }
     }
-    let count = std.num.parse_u64(digits) catch { std.Malformed { .. } => return .None, std.Overflow {} => return .None }
+
+    let count = std.num.parse_u64(digits) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow {} => return .None
+    }
+
     .Some(Seconds { count: count.checked_mul(scale) catch { std.Overflow {} => return .None } })
 }
 

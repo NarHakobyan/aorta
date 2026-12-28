@@ -1,11 +1,14 @@
 namespace aorta.events
 
-fn plant(names: Vec<str>) needs { EventBus } { for name in names { publish(Planted { name: name.clone() }) } }
+fn plant(names: Vec<str>) needs { EventBus } {
+    for name in names { publish(Planted { name: name.clone() }) }
+}
 
 test "a test can see what was published" {
     provide { EventBus.Recorder } {
         plant(["rose", "lily"])
         publish(Noted { text: "a" })
+
         assert recorded<Planted>()? == [Planted { name: "rose" }, Planted { name: "lily" }]
         assert recorded<garden.Planted>()?.is_empty()
     }
@@ -13,6 +16,7 @@ test "a test can see what was published" {
 
 test "recorded events run no handlers and stay" {
     let lines = no_lines()
+
     provide { std.Log.Null } {
         provide { Diary.Kept(lines), EventBus.Recorder, WritesDown } {
             publish(Noted { text: "a" })
@@ -20,5 +24,6 @@ test "recorded events run no handlers and stay" {
             Diary.add("${(recorded<Noted>() ?? []).len()} recorded")
         }
     }
+
     assert lines_of(move lines) == ["1 recorded"]
 }

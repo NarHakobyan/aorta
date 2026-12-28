@@ -1,6 +1,8 @@
 namespace aorta
 
-priv fn from(address: str) -> http.TestReq { http.TestReq.get("/catalog").header("X-Forwarded-For", address) }
+priv fn from(address: str) -> http.TestReq {
+    http.TestReq.get("/catalog").header("X-Forwarded-For", address)
+}
 
 test "a client is refused once it passes its limit, and told when to come back" {
     provide { std.sys.Clock.Fixed, std.Log.Null, Authenticator.Spelled, App.Shop } {
@@ -8,6 +10,7 @@ test "a client is refused once it passes its limit, and told when to come back" 
             let options = Options { behind_proxy: true }
             assert call_with(options, from("1.1.1.1"))?.status == 200
             assert call_with(options, from("1.1.1.1"))?.status == 200
+
             let refused = call_with(options, from("1.1.1.1"))?
             assert refused.status == 429
             assert refused.content_type() is .Some("application/problem+json")
@@ -22,7 +25,12 @@ test "clients and routes are counted apart" {
             let options = Options { behind_proxy: true }
             assert call_with(options, from("1.1.1.1"))?.status == 200
             assert call_with(options, from("2.2.2.2"))?.status == 200
-            assert call_with(options, http.TestReq.get("/items/1").header("X-Forwarded-For", "1.1.1.1"))?.status == 200
+
+            assert call_with(
+                options,
+                http.TestReq.get("/items/1").header("X-Forwarded-For", "1.1.1.1"),
+            )?.status == 200
+
             assert call_with(options, from("1.1.1.1"))?.status == 429
         }
     }

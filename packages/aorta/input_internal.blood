@@ -14,54 +14,110 @@ pub fn aorta.internal.open(raw: aorta.Raw, mut errors: aorta.FieldErrors) -> aor
     let before = errors.found.len()
     let present = raw.value is .Some(.Object { .. })
     if !present { wrong(raw, mut errors, "object", "must be an object") }
+
     aorta.internal.Object { raw: raw.clone(), before, present }
 }
 
 /// Reports fields that aren't in `known`, and answers whether the whole struct is fine.
-pub fn aorta.internal.closed_clean(object: aorta.internal.Object, known: str, mut errors: aorta.FieldErrors) -> bool {
+pub fn aorta.internal.closed_clean(
+    object: aorta.internal.Object,
+    known: str,
+    mut errors: aorta.FieldErrors,
+) -> bool {
     if known != "*" && object.raw.value is .Some(.Object { keys, .. }) {
         let names = known.split(",")
+
         for key in keys.view_of() {
             // `?lang` belongs to the server, on any route: see `language_of`.
             if object.raw.spelled && key == "lang" { continue }
-            if !names.contains(key) { add_error(mut errors, path(object.raw.at, key), "unknown", "isn't a known field") }
+
+            if !names.contains(key) {
+                add_error(mut errors, path(object.raw.at, key), "unknown", "isn't a known field")
+            }
         }
     }
+
     errors.found.len() == object.before
 }
 
-priv fn path(at: str, name: str) -> str { if at == "" { name.clone() } else { "$at.$name" } }
+priv fn path(at: str, name: str) -> str {
+    if at == "" { name.clone() } else { "$at.$name" }
+}
 
 priv fn member(object: aorta.internal.Object, name: str, how: aorta.Input.Attrs) -> aorta.Raw {
-    let value: Option<std.json.Value> = if object.raw.value is .Some(v) && v.get_view(name) is .Some(found) { .Some(found.to_owned()) } else { .None }
-    aorta.Raw { value, at: path(object.raw.at, name), spelled: object.raw.spelled, how: how.clone() }
+    let value: Option<std.json.Value> =
+        if object.raw.value is .Some(v) && v.get_view(name) is .Some(found) {
+            .Some(found.to_owned())
+        } else {
+            .None
+        }
+
+    aorta.Raw {
+        value,
+        at: path(object.raw.at, name),
+        spelled: object.raw.spelled,
+        how: how.clone(),
+    }
 }
 
 /// Reads a field that has no default.
-pub fn aorta.internal.field<T: aorta.Input>(object: aorta.internal.Object, name: str, how: aorta.Input.Attrs, mut errors: aorta.FieldErrors) -> Option<T> {
+pub fn aorta.internal.field<T: aorta.Input>(
+    object: aorta.internal.Object,
+    name: str,
+    how: aorta.Input.Attrs,
+    mut errors: aorta.FieldErrors,
+) -> Option<T> {
     if !object.present { return .None }
     T.read(member(object, name, how), mut errors)
 }
 
 /// Reads a field that has a default: `.None` when the client left it out.
-pub fn aorta.internal.field_if_there<T: aorta.Input>(object: aorta.internal.Object, name: str, how: aorta.Input.Attrs, mut errors: aorta.FieldErrors) -> Option<T> {
+pub fn aorta.internal.field_if_there<T: aorta.Input>(
+    object: aorta.internal.Object,
+    name: str,
+    how: aorta.Input.Attrs,
+    mut errors: aorta.FieldErrors,
+) -> Option<T> {
     let raw = member(object, name, how)
     if raw.value is .None { return .None }
     T.read(raw, mut errors)
 }
 
 /// Applies the rule of a refined type to a value that was read as its base type.
-pub fn aorta.internal.holding<T>(move value: Option<T>, holds: fn(T) -> bool, object: aorta.internal.Object, name: str, code: str, message: str, mut errors: aorta.FieldErrors) -> Option<T> {
+pub fn aorta.internal.holding<T>(
+    move value: Option<T>,
+    holds: fn(T) -> bool,
+    object: aorta.internal.Object,
+    name: str,
+    code: str,
+    message: str,
+    mut errors: aorta.FieldErrors,
+) -> Option<T> {
     match move value {
-        .Some(v) => if holds(v) { .Some(move v) } else { add_error(mut errors, path(object.raw.at, name), code, message); .None }
+        .Some(v) => if holds(v) {
+            .Some(move v)
+        } else {
+            add_error(mut errors, path(object.raw.at, name), code, message)
+            .None
+        }
         .None => .None
     }
 }
 
 /// Like `holding`, for a field that may be empty.
-pub fn aorta.internal.holding_if_some<T>(move value: Option<Option<T>>, holds: fn(T) -> bool, object: aorta.internal.Object, name: str, code: str, message: str, mut errors: aorta.FieldErrors) -> Option<Option<T>> {
+pub fn aorta.internal.holding_if_some<T>(
+    move value: Option<Option<T>>,
+    holds: fn(T) -> bool,
+    object: aorta.internal.Object,
+    name: str,
+    code: str,
+    message: str,
+    mut errors: aorta.FieldErrors,
+) -> Option<Option<T>> {
     match move value {
-        .Some(.Some(v)) => aorta.internal.holding<T>(.Some(move v), holds, object, name, code, message, mut errors).map({ move kept => Option.Some(move kept) })
+        .Some(.Some(v)) =>
+            aorta.internal.holding<T>(.Some(move v), holds, object, name, code, message, mut errors)
+                .map({ move kept => Option.Some(move kept) })
         .Some(.None) => .Some(.None)
         .None => .None
     }
@@ -69,19 +125,34 @@ pub fn aorta.internal.holding_if_some<T>(move value: Option<Option<T>>, holds: f
 
 pub fn aorta.internal.has_inner<T>(value: Option<Option<T>>) -> bool { value is .Some(.Some(_)) }
 
-pub fn aorta.internal.inner<T>(move value: Option<Option<T>>) -> T { aorta.internal.taken<T>(move value ?? .None) }
+pub fn aorta.internal.inner<T>(move value: Option<Option<T>>) -> T {
+    aorta.internal.taken<T>(move value ?? .None)
+}
 
 /// Unwraps a field after `closed_clean` said there's nothing wrong. Traps if that wasn't so.
 pub fn aorta.internal.taken<T>(move value: Option<T>) -> T requires value.is_some() {
-    match move value { .Some(v) => move v, .None => aorta.internal.taken<T>(.None) }
+    match move value {
+        .Some(v) => move v
+        .None => aorta.internal.taken<T>(.None)
+    }
 }
 
 /// Whether the client sent a field that has a default.
 pub fn aorta.internal.there<T>(value: Option<T>) -> bool { value.is_some() }
 
 /// Reads an enum: `names` and `values` go together.
-pub fn aorta.internal.one_of<T: std.Clone>(raw: aorta.Raw, names: Vec<str>, values: Vec<T>, mut errors: aorta.FieldErrors) -> Option<T> {
-    if raw.value is .Some(.Str { value }) && names.find_index({ n => n == value.trim() }) is .Some(i) { return values.get_cloned(i) }
+pub fn aorta.internal.one_of<T: std.Clone>(
+    raw: aorta.Raw,
+    names: Vec<str>,
+    values: Vec<T>,
+    mut errors: aorta.FieldErrors,
+) -> Option<T> {
+    if raw.value is .Some(.Str { value })
+        && names.find_index({ n => n == value.trim() }) is .Some(i)
+    {
+        return values.get_cloned(i)
+    }
+
     wrong(raw, mut errors, "one_of", "must be one of ${std.text.join(names, ", ")}")
     .None
 }
@@ -92,9 +163,11 @@ pub fn aorta.internal.object_of(names: str, move values: Vec<std.json.Value>) ->
     let keys: Vec<str> = []
     let kept: Vec<std.json.Value> = []
     let i: u64 = 0
+
     for value in move values {
         let wire = wires[i]
         i += 1
+
         if !wire.ends_with("?") {
             keys.push(wire.clone())
             kept.push(value)
@@ -103,6 +176,7 @@ pub fn aorta.internal.object_of(names: str, move values: Vec<std.json.Value>) ->
             kept.push(value)
         }
     }
+
     .Object { keys: move keys.items, values: move kept.items }
 }
 
@@ -110,64 +184,116 @@ pub fn aorta.internal.nothing() -> std.json.Value { .Null }
 
 pub fn aorta.internal.written<T: aorta.Input>(value: T) -> std.json.Value { T.write(value) }
 
-pub fn aorta.internal.choice_of<T: Eq>(value: T, names: Vec<str>, values: Vec<T>) -> std.json.Value {
+pub fn aorta.internal.choice_of<T: Eq>(
+    value: T,
+    names: Vec<str>,
+    values: Vec<T>,
+) -> std.json.Value {
     let at = values.find_index({ v => v == value }) ?? return .Null
     .Str { value: names[at].clone() }
 }
 
-pub fn aorta.internal.to_json<T: aorta.Input>(value: T, mut out: [u8], mut at: u64) { std.Json.to_json<std.json.Value>(T.write(value), mut out, mut at) }
+pub fn aorta.internal.to_json<T: aorta.Input>(value: T, mut out: [u8], mut at: u64) {
+    std.Json.to_json<std.json.Value>(T.write(value), mut out, mut at)
+}
 
-pub fn aorta.internal.from_json<T: aorta.Input>(bytes: [u8], mut at: u64, depth: u64) -> T fails { std.json.Bad } {
+pub fn aorta.internal.from_json<T: aorta.Input>(bytes: [u8], mut at: u64, depth: u64) -> T
+    fails { std.json.Bad }
+{
     let start = at
     let value = std.Json.from_json_at<std.json.Value>(bytes, mut at, depth)?
+
     match move read_whole<T>(value, false) {
         .Ok(v) => move v
-        // `http` puts these in its 422. [[aorta.response]] recognises the field and shows the errors.
-        .Err(errors) => { fail std.json.Bad { at: start, field: .Some(aorta.internal.ERRORS_FIELD), expected: std.json.encode(errors), found: .Missing } }
+        // `http` puts these in its 422.
+        // [[aorta.response]] recognises the field and shows the errors.
+        .Err(errors) => {
+            fail std.json.Bad {
+                at: start,
+                field: .Some(aorta.internal.ERRORS_FIELD),
+                expected: std.json.encode(errors),
+                found: .Missing,
+            }
+        }
     }
 }
 
 pub const aorta.internal.ERRORS_FIELD: str = "aorta.errors"
 
-pub fn aorta.internal.absent<T>() -> T fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "a value", found: .Missing } }
+pub fn aorta.internal.absent<T>() -> T fails { std.json.Bad } {
+    fail std.json.Bad {
+        at: 0,
+        field: .None,
+        expected: "a value",
+        found: .Missing,
+    }
+}
 
 /// Fields sent as text, as one object. A name given several times becomes a list.
 priv fn object_from(pairs: [(str, str)]) -> std.json.Value {
     let keys: Vec<str> = []
     let values: Vec<std.json.Value> = []
+
     for (key, value) in pairs {
         let text: std.json.Value = .Str { value: value.clone() }
+
         match keys.find_index({ k => k == key }) {
-            .None => { keys.push(key.clone()); values.push(text) }
+            .None => {
+                keys.push(key.clone())
+                values.push(text)
+            }
             .Some(i) => {
-                let items: Vec<std.json.Value> = match move std.mem.replace(mut values[i], .Null) { .List { items } => Vec { items }, one => [one] }
+                let items: Vec<std.json.Value> = match move std.mem.replace(mut values[i], .Null) {
+                    .List { items } => Vec { items }
+                    one => [one]
+                }
+
                 items.push(text)
                 values[i] = .List { items: move items.items }
             }
         }
     }
+
     .Object { keys: move keys.items, values: move values.items }
 }
 
-pub fn aorta.internal.from_pairs<T: aorta.Input>(pairs: [(str, str)]) -> T fails { http.QueryError } {
+pub fn aorta.internal.from_pairs<T: aorta.Input>(pairs: [(str, str)]) -> T
+    fails { http.QueryError }
+{
     match move read_whole<T>(object_from(pairs), true) {
         .Ok(v) => move v
-        .Err(errors) => { fail http.QueryError.InvalidField { name: "${aorta.internal.ERRORS_FIELD}${std.json.encode(errors)}", detail: "" } }
+        .Err(errors) => {
+            fail http.QueryError.InvalidField {
+                name: "${aorta.internal.ERRORS_FIELD}${std.json.encode(errors)}",
+                detail: "",
+            }
+        }
     }
 }
 
-pub fn aorta.internal.from_query<T: aorta.Input>(raw: str) -> T fails { http.QueryError } { aorta.internal.from_pairs<T>(http.parse_query_pairs(raw)?)? }
+pub fn aorta.internal.from_query<T: aorta.Input>(raw: str) -> T fails { http.QueryError } {
+    aorta.internal.from_pairs<T>(http.parse_query_pairs(raw)?)?
+}
 
 pub fn aorta.internal.write_query<T: aorta.Input>(value: T, mut out: str, mut has_any: bool) {
     if T.write(value) is .Object { keys, values } {
         for i in 0..keys.len() {
-            let each: Vec<std.json.Value> = match values[i] { .List { items } => items.view_of().to_vec(), .Null => [], one => [one.clone()] }
+            let each: Vec<std.json.Value> = match values[i] {
+                .List { items } => items.view_of().to_vec()
+                .Null => []
+                one => [one.clone()]
+            }
+
             for v in each {
                 if has_any { out.push("&") }
                 has_any = true
+
                 std.url.encode_form(mut out, keys[i])
                 out.push("=")
-                std.url.encode_form(mut out, match v { .Str { value: text } => text.clone(), other => other.encode() })
+                std.url.encode_form(mut out, match v {
+                    .Str { value: text } => text.clone()
+                    other => other.encode()
+                })
             }
         }
     }

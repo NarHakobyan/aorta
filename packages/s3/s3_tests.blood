@@ -16,39 +16,89 @@ priv fn example_bucket() -> Bucket {
 const MAY_24_2013: str = "20130524T000000Z"
 
 test "a GET request gets the signature Amazon says it should" {
-    let headers: Vec<(str, str)> = [("host", "examplebucket.s3.amazonaws.com"), ("range", "bytes=0-9"), ("x-amz-content-sha256", sha256_hex([])), ("x-amz-date", MAY_24_2013)]
-    let signed = authorization(example_bucket(), "GET", "/test.txt", headers, sha256_hex([]), MAY_24_2013)
-    assert signed == "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,SignedHeaders=host;range;x-amz-content-sha256;x-amz-date,Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+    let headers: Vec<(str, str)> = [
+        ("host", "examplebucket.s3.amazonaws.com"),
+        ("range", "bytes=0-9"),
+        ("x-amz-content-sha256", sha256_hex([])),
+        ("x-amz-date", MAY_24_2013),
+    ]
+
+    let signed = authorization(
+        example_bucket(),
+        "GET",
+        "/test.txt",
+        headers,
+        sha256_hex([]),
+        MAY_24_2013,
+    )
+
+    assert signed
+        == "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,SignedHeaders=host;range;x-amz-content-sha256;x-amz-date,Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
 }
 
 test "a PUT request gets the signature Amazon says it should" {
     let hash = sha256_hex(std.bytes.of_str("Welcome to Amazon S3."))
-    let headers: Vec<(str, str)> = [("date", "Fri, 24 May 2013 00:00:00 GMT"), ("host", "examplebucket.s3.amazonaws.com"), ("x-amz-content-sha256", hash.clone()), ("x-amz-date", MAY_24_2013), ("x-amz-storage-class", "REDUCED_REDUNDANCY")]
-    assert authorization(example_bucket(), "PUT", encoded_path("/test$$file.text"), headers, hash, MAY_24_2013).ends_with("Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd")
+    let headers: Vec<(str, str)> = [
+        ("date", "Fri, 24 May 2013 00:00:00 GMT"),
+        ("host", "examplebucket.s3.amazonaws.com"),
+        ("x-amz-content-sha256", hash.clone()),
+        ("x-amz-date", MAY_24_2013),
+        ("x-amz-storage-class", "REDUCED_REDUNDANCY"),
+    ]
+
+    assert authorization(
+        example_bucket(),
+        "PUT",
+        encoded_path("/test$$file.text"),
+        headers,
+        hash,
+        MAY_24_2013,
+    ).ends_with("Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd")
 }
 
 test "public addresses and keys translate both ways" {
     let bucket = example_bucket()
     let url = bucket.public_url("images/a b.png")
     assert url == "https://examplebucket.s3.us-east-1.amazonaws.com/images/a%20b.png"
+
     assert bucket.key_of(url) == .Some("images/a b.png")
     assert bucket.key_of("https://elsewhere.example/images/a.png") is .None
 }
 
 test "a file is sent signed, with its type, and readable by everyone only when asked" {
     let bytes: Vec<u8> = [1, 2, 3]
-    let open = put_request(example_bucket(), "images/a.png", "image/png", bytes, .PublicRead, MAY_24_2013)?
+
+    let open = put_request(
+        example_bucket(),
+        "images/a.png",
+        "image/png",
+        bytes,
+        .PublicRead,
+        MAY_24_2013,
+    )?
+
     assert open.url == "https://examplebucket.s3.us-east-1.amazonaws.com/images/a.png"
     assert open.headers.get("Content-Type") is .Some("image/png")
     assert open.headers.get("X-Amz-Acl") is .Some("public-read")
-    assert (open.headers.get("Authorization") ?? "").contains("SignedHeaders=content-type;host;x-amz-acl;x-amz-content-sha256;x-amz-date")
-    let hidden = put_request(example_bucket(), "images/a.png", "image/png", bytes, .Private, MAY_24_2013)?
+    assert (open.headers.get("Authorization") ?? "")
+        .contains("SignedHeaders=content-type;host;x-amz-acl;x-amz-content-sha256;x-amz-date")
+
+    let hidden = put_request(
+        example_bucket(),
+        "images/a.png",
+        "image/png",
+        bytes,
+        .Private,
+        MAY_24_2013,
+    )?
+
     assert hidden.headers.get("X-Amz-Acl") is .None
 }
 
 test "an address of your own puts the bucket in the path" {
     let bucket = Bucket { endpoint: .Some("http://127.0.0.1:9000"), ..example_bucket() }
-    assert put_request(bucket, "a.png", "image/png", [], .Private, MAY_24_2013)?.url == "http://127.0.0.1:9000/examplebucket/a.png"
+    assert put_request(bucket, "a.png", "image/png", [], .Private, MAY_24_2013)?.url
+        == "http://127.0.0.1:9000/examplebucket/a.png"
     assert bucket.key_of(bucket.public_url("a.png")) == .Some("a.png")
 }
 

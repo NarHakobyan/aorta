@@ -35,20 +35,31 @@ pub struct Input.Attrs {
 @deriver(
     derive_input,
     attrs: Input.Attrs,
-    outputs: ["default", "impl std.Json for {T}", "impl aorta.Schema for {T}", "impl http.Query for {T}"],
+    outputs: [
+        "default",
+        "impl std.Json for {T}",
+        "impl aorta.Schema for {T}",
+        "impl http.Query for {T}",
+    ],
     uses: [
         Input.Attrs, Schema, std.Json, std.json.Value, http.Query, std.Option, Raw, FieldErrors,
-        aorta.internal.Object, aorta.internal.open, aorta.internal.closed_clean, aorta.internal.field, aorta.internal.field_if_there,
-        aorta.internal.holding, aorta.internal.holding_if_some, aorta.internal.has_inner, aorta.internal.inner, aorta.internal.taken, aorta.internal.there, aorta.internal.one_of,
-        aorta.internal.object_of, aorta.internal.nothing, aorta.internal.written, aorta.internal.choice_of,
-        aorta.internal.to_json, aorta.internal.from_json, aorta.internal.absent, aorta.internal.from_query, aorta.internal.from_pairs, aorta.internal.write_query,
-        aorta.internal.schema_of, aorta.internal.not_blank, aorta.internal.rule_schema, aorta.internal.or_null,
-        aorta.internal.object_schema, aorta.internal.choice_schema, aorta.internal.is_new, aorta.internal.reference,
+        aorta.internal.Object, aorta.internal.open, aorta.internal.closed_clean,
+        aorta.internal.field, aorta.internal.field_if_there,
+        aorta.internal.holding, aorta.internal.holding_if_some,
+        aorta.internal.has_inner, aorta.internal.inner, aorta.internal.taken, aorta.internal.there,
+        aorta.internal.one_of, aorta.internal.object_of, aorta.internal.nothing,
+        aorta.internal.written, aorta.internal.choice_of,
+        aorta.internal.to_json, aorta.internal.from_json, aorta.internal.absent,
+        aorta.internal.from_query, aorta.internal.from_pairs, aorta.internal.write_query,
+        aorta.internal.schema_of, aorta.internal.not_blank, aorta.internal.rule_schema,
+        aorta.internal.or_null, aorta.internal.object_schema, aorta.internal.choice_schema,
+        aorta.internal.is_new, aorta.internal.reference,
     ],
 )
 pub trait Input {
     /// Reads `raw`, adding what's wrong with it to `errors` and answering `.None` if anything is.
     fn read(raw: Raw, mut errors: FieldErrors) -> Option<Self>
+
     /// The value as a client would send it.
     fn write(value: Self) -> std.json.Value
 }
@@ -65,9 +76,18 @@ pub struct Raw {
 }
 
 /// Reads a whole body, query string or form as `T`, or answers everything that's wrong with it.
-priv fn read_whole<T: Input>(move value: std.json.Value, spelled: bool) -> Result<T, Vec<FieldError>> {
+priv fn read_whole<T: Input>(
+    move value: std.json.Value,
+    spelled: bool,
+) -> Result<T, Vec<FieldError>> {
     let errors = FieldErrors { found: [] }
-    let raw = Raw { value: .Some(value), at: "", spelled, how: Input.Attrs {} }
+    let raw = Raw {
+        value: .Some(value),
+        at: "",
+        spelled,
+        how: Input.Attrs {},
+    }
+
     match move T.read(raw, mut errors) {
         .Some(found) => .Ok(move found)
         .None => .Err(errors.found)
@@ -88,50 +108,93 @@ priv fn wrong(raw: Raw, mut errors: FieldErrors, code: str, message: str) {
     }
 }
 
-priv fn spelled_text(raw: Raw) -> Option<str> { if raw.spelled { text_in(raw) } else { .None } }
+priv fn spelled_text(raw: Raw) -> Option<str> {
+    if raw.spelled { text_in(raw) } else { .None }
+}
 
 /// The text that was sent, without the spaces around it.
-priv fn text_in(raw: Raw) -> Option<str> { match raw.value { .Some(.Str { value }) => .Some(value.trim()), _ => .None } }
+priv fn text_in(raw: Raw) -> Option<str> {
+    match raw.value {
+        .Some(.Str { value }) => .Some(value.trim())
+        _ => .None
+    }
+}
 
 /// Reads a value that's always written as text, such as a date.
-priv fn read_text<T>(raw: Raw, mut errors: FieldErrors, code: str, message: str, parse: str -> Option<T>) -> Option<T> {
+priv fn read_text<T>(
+    raw: Raw,
+    mut errors: FieldErrors,
+    code: str,
+    message: str,
+    parse: str -> Option<T>,
+) -> Option<T> {
     let found: Option<T> = match text_in(raw) { .Some(text) => parse(text), .None => .None }
     if found is .None { wrong(raw, mut errors, code, message) }
+
     found
 }
 
 /// Reads a number, which is text in a query string.
-priv fn read_number<T>(raw: Raw, mut errors: FieldErrors, code: str, message: str, parse: str -> Option<T>, convert: std.json.Value -> Option<T>) -> Option<T> {
+priv fn read_number<T>(
+    raw: Raw,
+    mut errors: FieldErrors,
+    code: str,
+    message: str,
+    parse: str -> Option<T>,
+    convert: std.json.Value -> Option<T>,
+) -> Option<T> {
     let found: Option<T> = match spelled_text(raw) {
         .Some(text) => parse(text)
         .None => match raw.value { .Some(v) => convert(v), .None => .None }
     }
+
     if found is .None { wrong(raw, mut errors, code, message) }
+
     found
 }
 
 impl Input for str {
     fn read(raw: Raw, mut errors: FieldErrors) -> Option<str> {
-        let .Some(.Str { value }) = raw.value else { wrong(raw, mut errors, "string", "must be text"); return .None }
+        let .Some(.Str { value }) = raw.value else {
+            wrong(raw, mut errors, "string", "must be text")
+            return .None
+        }
+
         let text = tidy(value, raw.how)
-        if text == "" && !raw.how.blank { add_error(mut errors, raw.at, "blank", "must not be empty"); return .None }
+        if text == "" && !raw.how.blank {
+            add_error(mut errors, raw.at, "blank", "must not be empty")
+            return .None
+        }
+
         .Some(text)
     }
+
     fn write(value: str) -> std.json.Value { .Str { value: value.clone() } }
 }
 
 priv fn tidy(text: str, how: Input.Attrs) -> str {
     if how.exact { return text.clone() }
+
     let out = text.trim()
+
     if how.compact {
         for mark in [" ", "-", ".", "(", ")"] { out = out.replace(mark, "") }
     } else if !how.multiline {
-        out = std.text.join([w.clone() for w in out.replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ") if w != ""], " ")
+        out = std.text.join(
+            [
+                w.clone()
+                for w in out.replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ")
+                if w != ""
+            ],
+            " ",
+        )
     }
+
     if how.bare_link {
         out = out.split("?")[0].clone()
         while out.ends_with("/") { out = out[0..out.len() - 1].clone() }
     }
+
     if how.lower { return std.text.lower(out) }
     if how.upper { std.text.upper(out) } else { out }
 }
@@ -139,49 +202,108 @@ priv fn tidy(text: str, how: Input.Attrs) -> str {
 impl Input for bool {
     fn read(raw: Raw, mut errors: FieldErrors) -> Option<bool> {
         if raw.value is .Some(.Bool { value }) { return .Some(value) }
+
         match spelled_text(raw) {
             .Some("true") => return .Some(true)
             .Some("false") => return .Some(false)
             _ => {}
         }
+
         wrong(raw, mut errors, "boolean", "must be true or false")
         .None
     }
+
     fn write(value: bool) -> std.json.Value { .Bool { value } }
 }
 
 priv fn u64_of(text: str) -> Option<u64> { (try std.num.parse_u64(text)).ok() }
 
 impl Input for u64 {
-    fn read(raw: Raw, mut errors: FieldErrors) -> Option<u64> { read_number(raw, mut errors, "whole_number", "must be a whole number", { t => u64_of(t) }, { v => v.as_u64() }) }
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<u64> {
+        read_number(
+            raw,
+            mut errors,
+            "whole_number",
+            "must be a whole number",
+            { t => u64_of(t) },
+            { v => v.as_u64() },
+        )
+    }
+
     fn write(value: u64) -> std.json.Value { std.json.Value.from_u64(value) }
 }
 
 impl Input for i64 {
-    fn read(raw: Raw, mut errors: FieldErrors) -> Option<i64> { read_number(raw, mut errors, "whole_number", "must be a whole number", { t => (try std.num.parse_i64(t)).ok() }, { v => v.as_i64() }) }
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<i64> {
+        read_number(
+            raw,
+            mut errors,
+            "whole_number",
+            "must be a whole number",
+            { t => (try std.num.parse_i64(t)).ok() },
+            { v => v.as_i64() },
+        )
+    }
+
     fn write(value: i64) -> std.json.Value { std.json.Value.from_i64(value) }
 }
 
 impl Input for f64 {
-    fn read(raw: Raw, mut errors: FieldErrors) -> Option<f64> { read_number(raw, mut errors, "number", "must be a number", { t => (try std.num.parse_f64(t)).ok() }, { v => v.as_f64() }) }
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<f64> {
+        read_number(
+            raw,
+            mut errors,
+            "number",
+            "must be a number",
+            { t => (try std.num.parse_f64(t)).ok() },
+            { v => v.as_f64() },
+        )
+    }
+
     fn write(value: f64) -> std.json.Value { std.json.Value.from_f64(value) }
 }
 
 impl Input for std.Uuid {
-    fn read(raw: Raw, mut errors: FieldErrors) -> Option<std.Uuid> { read_text(raw, mut errors, "uuid", "must be a UUID", { t => (try std.Uuid.parse(t)).ok() }) }
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<std.Uuid> {
+        read_text(raw, mut errors, "uuid", "must be a UUID", { t => (try std.Uuid.parse(t)).ok() })
+    }
+
     fn write(value: std.Uuid) -> std.json.Value { .Str { value: value.text() } }
 }
 
 /// A day, as `2026-12-27`.
 impl Input for std.time.Date {
-    fn read(raw: Raw, mut errors: FieldErrors) -> Option<std.time.Date> { read_text(raw, mut errors, "date", "must be a date such as 2026-12-27", { t => (try std.time.parse_date(t)).ok() }) }
-    fn write(value: std.time.Date) -> std.json.Value { .Str { value: std.time.format_date(value) } }
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<std.time.Date> {
+        read_text(
+            raw,
+            mut errors,
+            "date",
+            "must be a date such as 2026-12-27",
+            { t => (try std.time.parse_date(t)).ok() },
+        )
+    }
+
+    fn write(value: std.time.Date) -> std.json.Value {
+        .Str { value: std.time.format_date(value) }
+    }
 }
 
-/// A moment, as `2026-12-27T18:30:00Z` or with an offset such as `+04:00`. It's always written in UTC.
+/// A moment, as `2026-12-27T18:30:00Z` or with an offset such as `+04:00`.
+/// It's always written in UTC.
 impl Input for std.time.Timestamp {
-    fn read(raw: Raw, mut errors: FieldErrors) -> Option<std.time.Timestamp> { read_text(raw, mut errors, "date_time", "must be a date and time such as 2026-12-27T18:30:00Z", { t => (try std.time.parse_rfc3339(t)).ok() }) }
-    fn write(value: std.time.Timestamp) -> std.json.Value { .Str { value: std.time.format_rfc3339(value) } }
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<std.time.Timestamp> {
+        read_text(
+            raw,
+            mut errors,
+            "date_time",
+            "must be a date and time such as 2026-12-27T18:30:00Z",
+            { t => (try std.time.parse_rfc3339(t)).ok() },
+        )
+    }
+
+    fn write(value: std.time.Timestamp) -> std.json.Value {
+        .Str { value: std.time.format_rfc3339(value) }
+    }
 }
 
 impl<T: Input> Input for Option<T> {
@@ -191,20 +313,42 @@ impl<T: Input> Input for Option<T> {
             .Some(_) => T.read(raw, mut errors).map({ move v => Option.Some(move v) })
         }
     }
-    fn write(value: Option<T>) -> std.json.Value { match value { .Some(v) => T.write(v), .None => .Null } }
+
+    fn write(value: Option<T>) -> std.json.Value {
+        match value {
+            .Some(v) => T.write(v)
+            .None => .Null
+        }
+    }
 }
 
 impl<T: Input> Input for Map<str, T> {
     fn read(raw: Raw, mut errors: FieldErrors) -> Option<Map<str, T>> {
-        let .Some(.Object { .. }) = raw.value else { wrong(raw, mut errors, "object", "must be an object"); return .None }
+        let .Some(.Object { .. }) = raw.value else {
+            wrong(raw, mut errors, "object", "must be an object")
+            return .None
+        }
+
         let before = errors.found.len()
         let out: Map<str, T> = Map.new()
+
         for (key, value) in members_of(raw.value ?? .Null) {
-            let one = Raw { value: .Some(value.clone()), at: "${raw.at}.$key", spelled: raw.spelled, how: raw.how.clone() }
-            match move T.read(one, mut errors) { .Some(v) => out.insert(key.clone(), move v), .None => {} }
+            let one = Raw {
+                value: .Some(value.clone()),
+                at: "${raw.at}.$key",
+                spelled: raw.spelled,
+                how: raw.how.clone(),
+            }
+
+            match move T.read(one, mut errors) {
+                .Some(v) => out.insert(key.clone(), move v)
+                .None => {}
+            }
         }
+
         if errors.found.len() == before { .Some(move out) } else { .None }
     }
+
     fn write(value: Map<str, T>) -> std.json.Value {
         let members: Vec<(str, std.json.Value)> = []
         value.for_each({ key, one => members.push((key.clone(), T.write(one))) })
@@ -218,18 +362,35 @@ impl<T: Input> Input for Vec<T> {
             .Some(.List { items }) => items.view_of().to_vec()
             // `?tag=a` is a list with one item.
             .Some(one) if raw.spelled => [one.clone()]
-            _ => { wrong(raw, mut errors, "list", "must be a list"); return .None }
+            _ => {
+                wrong(raw, mut errors, "list", "must be a list")
+                return .None
+            }
         }
+
         let sent = items.len()
         let out: Vec<T> = []
         let i: u64 = 0
+
         for item in move items {
-            let one = Raw { value: .Some(item), at: "${raw.at}[$i]", spelled: raw.spelled, how: raw.how.clone() }
-            match move T.read(one, mut errors) { .Some(v) => out.push(move v), .None => {} }
+            let one = Raw {
+                value: .Some(item),
+                at: "${raw.at}[$i]",
+                spelled: raw.spelled,
+                how: raw.how.clone(),
+            }
+
+            match move T.read(one, mut errors) {
+                .Some(v) => out.push(move v)
+                .None => {}
+            }
+
             i += 1
         }
+
         if out.len() == sent { .Some(move out) } else { .None }
     }
+
     fn write(value: Vec<T>) -> std.json.Value {
         let items: Vec<std.json.Value> = [T.write(v) for v in value]
         .List { items: move items.items }

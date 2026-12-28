@@ -4,15 +4,19 @@ test "an insert answers the whole row, with what the app and the database filled
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
+
             let eve = User.insert(User.New { email: .Some("eve@example.com") })?
             assert eve.email == .Some("eve@example.com")
             assert eve.role == .User
             assert eve.created_at.ns > 0 && eve.updated_at == eve.created_at
             assert eve.posts.rows is .None
+
             let .Some(again) = User.find(eve.id)? else { fail std.NotFound {} }
             assert again.email == eve.email && again.created_at == eve.created_at
+
             let boss = User.insert(User.New { role: .Some(.Admin) })?
             assert boss.role == .Admin && boss.email is .None
             assert boss.id != eve.id
@@ -24,21 +28,34 @@ test "many rows go in at once, and come back in the same order" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
             sql.exec_script(ROWS)?
-            let texts = Text.insert_all([Text.New { post_id: id_of(12), language: l.clone(), title: "in $l" } for l in ["hy", "en", "ka"]])?
+
+            let texts = Text.insert_all([
+                Text.New { post_id: id_of(12), language: l.clone(), title: "in $l" }
+                for l in ["hy", "en", "ka"]
+            ])?
+
             assert [t.language.clone() for t in texts] == ["hy", "en", "ka"]
             assert Text.query().filter(Text.c().post_id.eq(id_of(12))).count()? == 3
+
             assert Text.insert_all([])?.is_empty()
+
             // Either all rows go in or none.
             let refused = try {
-                let _ = Post.insert_all([Post.New { author_id: id_of(3), slug: "same", views: 0 } for _ in 0..2])?
+                let _ = Post.insert_all([
+                    Post.New { author_id: id_of(3), slug: "same", views: 0 }
+                    for _ in 0..2
+                ])?
+
                 false
             } catch {
                 sql.Error.UniqueViolation => true
                 _ => ?
             }
+
             assert refused
             assert Post.query().filter(Post.c().author_id.eq(id_of(3))).count()? == 0
         }
@@ -49,12 +66,16 @@ test "a row whose key the app chooses keeps it" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script("CREATE TABLE countries (code text PRIMARY KEY, name text NOT NULL)")?
+
             let made = Country.insert(Country.New { code: "AM", name: "Armenia" })?
             assert made.code == "AM"
+
             let .Some(found) = Country.find("AM")? else { fail std.NotFound {} }
             assert found.name == "Armenia"
+
             assert Country.find("ZZ")? is .None
             assert Country.delete("AM")?
         }
@@ -73,19 +94,29 @@ test "a change writes only the columns it names, and when it happened" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
             sql.exec_script(ROWS)?
-            let _ = sql"UPDATE users SET created_at = '2020-01-01', updated_at = '2020-01-01'".exec()?
-            let .Some(ada) = User.change(id_of(1)).set(User.c().role, .User).row()? else { fail std.NotFound {} }
+
+            let _ = sql"UPDATE users SET created_at = '2020-01-01', updated_at = '2020-01-01'"
+                .exec()?
+
+            let .Some(ada) = User.change(id_of(1)).set(User.c().role, .User).row()? else {
+                fail std.NotFound {}
+            }
+
             assert ada.role == .User && ada.email == .Some("ada@example.com")
             assert std.time.format_rfc3339(ada.created_at) == "2020-01-01T00:00:00Z"
             assert ada.updated_at > ada.created_at
+
             // The other rows stay as they were.
             assert User.query().filter(User.c().updated_at.gt(ada.created_at)).count()? == 1
+
             assert User.change(id_of(1)).set(User.c().email, .None).run()? == 1
             let .Some(quiet) = User.find(id_of(1))? else { fail std.NotFound {} }
             assert quiet.email is .None
+
             assert User.change(id_of(99)).set(User.c().role, .User).run()? == 0
             assert User.change(id_of(99)).set(User.c().role, .User).row()? is .None
         }
@@ -96,12 +127,18 @@ test "a change that sets nothing only marks the row as changed" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
             sql.exec_script(ROWS)?
+
             let _ = sql"UPDATE users SET updated_at = '2020-01-01'".exec()?
             assert User.change(id_of(2)).run()? == 1
-            assert User.query().filter(User.c().updated_at.gt(std.time.parse_rfc3339("2021-01-01T00:00:00Z")?)).count()? == 1
+
+            assert User.query()
+                .filter(User.c().updated_at.gt(std.time.parse_rfc3339("2021-01-01T00:00:00Z")?))
+                .count()? == 1
+
             // A table without such a column has nothing to write.
             assert (try Post.change(id_of(11)).run()) is .Err(.Usage)
         }
@@ -112,15 +149,27 @@ test "changes and deletions by condition reach exactly the rows it holds for" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
             sql.exec_script(ROWS)?
-            let clash = try Post.change_where(Post.c().author_id.eq(id_of(1))).set(Post.c().views, 0).set(Post.c().slug, "x").run()
+
+            let clash = try Post.change_where(Post.c().author_id.eq(id_of(1)))
+                .set(Post.c().views, 0)
+                .set(Post.c().slug, "x")
+                .run()
+
             assert clash is .Err(.UniqueViolation)
-            assert Post.change_where(Post.r().author.has(User.c().email.eq("ada@example.com"))).set(Post.c().views, 0).run()? == 2
+
+            assert Post.change_where(Post.r().author.has(User.c().email.eq("ada@example.com")))
+                .set(Post.c().views, 0)
+                .run()? == 2
+
             assert Post.query().filter(Post.c().views.eq(0)).count()? == 2
+
             assert Post.delete_where(Post.c().views.eq(0))? == 2
             assert [p.id for p in Post.query().all()?] == [id_of(13)]
+
             assert Post.delete(id_of(13))?
             assert !Post.delete(id_of(13))?
         }
@@ -131,13 +180,20 @@ test "a condition that says nothing can't change or delete every row" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
             sql.exec_script(ROWS)?
+
             let nobody: Option<str> = .None
-            assert (try Post.delete_where(when(nobody, { s => Post.c().slug.eq(s) }))) is .Err(.Usage)
+
+            assert (
+                try Post.delete_where(when(nobody, { s => Post.c().slug.eq(s) }))
+            ) is .Err(.Usage)
+
             assert (try Post.delete_where(all_of([]))) is .Err(.Usage)
             assert (try Post.change_where(any_of([])).set(Post.c().views, 0).run()) is .Err(.Usage)
+
             assert Post.query().filter(Post.c().views.gt(0)).count()? == 3
         }
     }
@@ -147,15 +203,23 @@ test "writes in a transaction are undone with it" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
+
             let failed = try sql.tx_write({ mut tx =>
                 provide { sql.InTx(tx.id()) } {
-                    let _ = User.insert(User.New {}) catch { std.os.Errno { .. } => fail sql.Error.Internal, _ => ? }
+                    let _ = User.insert(User.New {}) catch {
+                        std.os.Errno { .. } => fail sql.Error.Internal
+                        _ => ?
+                    }
+
                     assert User.query().count()? == 1
+
                     fail sql.Error.Constraint
                 }
             })
+
             assert failed is .Err(.Constraint)
             assert User.query().count()? == 0
         }

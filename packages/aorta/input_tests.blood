@@ -56,7 +56,10 @@ layer Club.Fake: Club {
 }
 
 layer App.Club: App {
-    fn guards() -> Guards fails { GuardError } { Guards.new(Club.Http.contract(), Club.access_rules())? }
+    fn guards() -> Guards fails { GuardError } {
+        Guards.new(Club.Http.contract(), Club.access_rules())?
+    }
+
     fn run(mut call: Call) {
         provide { RequestScope(call.scope()), Club.Fake, Club.Http.App } { call.run() }
     }
@@ -66,7 +69,9 @@ layer App.Club: App {
 struct Refusal { status: u16, errors: Vec<FieldError> }
 
 priv fn join(json: str) -> http.TestRes fails { GuardError, http.RouteConflict } {
-    provide { Authenticator.Spelled, App.Club } { call(http.TestReq.post("/members").body_json(json))? }
+    provide { Authenticator.Spelled, App.Club } {
+        call(http.TestReq.post("/members").body_json(json))?
+    }
 }
 
 priv fn codes(res: http.TestRes) -> Vec<(str, str)> fails { std.Malformed, std.json.Bad } {
@@ -74,13 +79,20 @@ priv fn codes(res: http.TestRes) -> Vec<(str, str)> fails { std.Malformed, std.j
 }
 
 test "a valid body reaches the handler, tidied up" {
-    let res = join(r#"{"name":"  Ada   Lovelace ","email":" Ada@Example.COM","password":"secret1","age":36,"bio":" one\n two ","colour":"BLUE","tags":["a"," b "],"address":{"city":"London"}}"#)?
+    let res = join(
+        r#"{"name":"  Ada   Lovelace ","email":" Ada@Example.COM","password":"secret1","age":36,"bio":" one\n two ","colour":"BLUE","tags":["a"," b "],"address":{"city":"London"}}"#,
+    )?
+
     assert res.status == 200
-    assert res.body_text()? == "${SignUp { name: "Ada Lovelace", email: Email("ada@example.com"), password: Password("secret1"), age: Positive(36), colour: .Some(.Blue), bio: "one\n two", tags: ["a", "b"], address: .Some(Address { city: "London", zip: .None }) }}"
+    assert res.body_text()?
+        == "${SignUp { name: "Ada Lovelace", email: Email("ada@example.com"), password: Password("secret1"), age: Positive(36), colour: .Some(.Blue), bio: "one\n two", tags: ["a", "b"], address: .Some(Address { city: "London", zip: .None }) }}"
 }
 
 test "every wrong field is reported at once, in order" {
-    let res = join(r#"{"name":" ","email":"nope","password":"abc","age":0,"newsletter":"yes","colour":"GREEN","tags":["ok",7],"address":{"zip":1},"extra":true}"#)?
+    let res = join(
+        r#"{"name":" ","email":"nope","password":"abc","age":0,"newsletter":"yes","colour":"GREEN","tags":["ok",7],"address":{"zip":1},"extra":true}"#,
+    )?
+
     assert res.status == 422
     assert res.content_type() is .Some("application/problem+json")
     assert codes(res)? == [
@@ -98,12 +110,18 @@ test "every wrong field is reported at once, in order" {
 }
 
 test "a missing or null field is only an error when it's required" {
-    assert codes(join(r#"{"name":null,"colour":null}"#)?)? == [("name", "required"), ("email", "required"), ("password", "required"), ("age", "required")]
+    assert codes(join(r#"{"name":null,"colour":null}"#)?)? == [
+        ("name", "required"),
+        ("email", "required"),
+        ("password", "required"),
+        ("age", "required"),
+    ]
 }
 
 test "messages are for people and never repeat a password" {
     let res = join(r#"{"name":"a","email":"nope","password":"hunter 2 with spaces","age":0}"#)?
     let text = res.body_text()?
+
     assert text.contains("must be an email address")
     assert text.contains("must be above zero")
     assert !text.contains("hunter")
@@ -120,22 +138,54 @@ priv fn list(target: str) -> http.TestRes fails { GuardError, http.RouteConflict
 
 test "query parameters follow the same rules, read from text" {
     assert list("/members")?.body_text()? == "${Paging { q: .None }}"
-    assert list("/members?page=3&order=BLUE&q=%20ada%20&exact=true")?.body_text()? == "${Paging { page: Positive(3), order: .Blue, q: .Some("ada"), exact: true }}"
+    assert list("/members?page=3&order=BLUE&q=%20ada%20&exact=true")?.body_text()?
+        == "${Paging { page: Positive(3), order: .Blue, q: .Some("ada"), exact: true }}"
     assert list("/members?lang=en_US")?.status == 200
+
     let res = list("/members?page=0&order=UP&exact=maybe&size=9")?
     assert res.status == 422
-    assert codes(res)? == [("page", "positive"), ("order", "one_of"), ("exact", "boolean"), ("size", "unknown")]
+    assert codes(res)? == [
+        ("page", "positive"),
+        ("order", "one_of"),
+        ("exact", "boolean"),
+        ("size", "unknown"),
+    ]
 }
 
 test "phone numbers and links are recognised" {
     for good in ["+37491234567", "+12025550123"] { assert is_phone(good) }
-    for bad in ["37491234567", "+0123456789", "+123", "+1202555012345678", "+3749123456a"] { assert !is_phone(bad) }
-    for good in ["https://example.com", "http://localhost:3000/a?b=c", "https://a.example.co.uk/x#y"] { assert is_url(good) }
-    for bad in ["example.com", "ftp://example.com", "https://", "https://exa mple.com", "https://-bad.com", "https://127.0.0.1"] { assert !is_url(bad) }
-    for good in ["linkedin.com/in/ada", "https://www.linkedin.com", "www.linkedin.com?x=1"] { assert is_page_on(good, "linkedin.com") }
-    for bad in ["https://linkedin.com.evil.example", "https://evil.example/linkedin.com", "linkedin.comx"] { assert !is_page_on(bad, "linkedin.com") }
+    for bad in ["37491234567", "+0123456789", "+123", "+1202555012345678", "+3749123456a"] {
+        assert !is_phone(bad)
+    }
+
+    for good in [
+        "https://example.com", "http://localhost:3000/a?b=c", "https://a.example.co.uk/x#y",
+    ] {
+        assert is_url(good)
+    }
+    for bad in [
+        "example.com", "ftp://example.com", "https://", "https://exa mple.com",
+        "https://-bad.com", "https://127.0.0.1",
+    ] {
+        assert !is_url(bad)
+    }
+
+    for good in ["linkedin.com/in/ada", "https://www.linkedin.com", "www.linkedin.com?x=1"] {
+        assert is_page_on(good, "linkedin.com")
+    }
+    for bad in [
+        "https://linkedin.com.evil.example", "https://evil.example/linkedin.com", "linkedin.comx",
+    ] {
+        assert !is_page_on(bad, "linkedin.com")
+    }
+
     for good in ["ada@example.com", "a.b+c@sub.example.org"] { assert is_email(good) }
-    for bad in ["", "ada", "@example.com", "ada@", "ada@example", "a..b@example.com", ".a@example.com", "a@b@example.com", "a b@example.com", "ada@-x.com"] { assert !is_email(bad) }
+    for bad in [
+        "", "ada", "@example.com", "ada@", "ada@example", "a..b@example.com", ".a@example.com",
+        "a@b@example.com", "a b@example.com", "ada@-x.com",
+    ] {
+        assert !is_email(bad)
+    }
 }
 
 @derive(Input)
@@ -150,10 +200,21 @@ test "fields can have other names on the wire, in errors too" {
     let read = std.json.decode<Person>(r#"{"firstName":"Ada","tel":"+374 (91) 23-45-67"}"#)?
     assert read.first_name == "Ada"
     assert std.json.encode(read) == r#"{"firstName":"Ada","tel":"+37491234567"}"#
+
     assert std.json.decode<Person>(r#"{"firstName":"Ada"}"#)?.phone_number is .None
-    let bad: str = try { let _ = std.json.decode<Person>(r#"{"firstName":"Ada","tel":"12"}"#)?; "" } catch { std.json.Bad { expected, .. } => expected }
+
+    let bad: str = try {
+        let _ = std.json.decode<Person>(r#"{"firstName":"Ada","tel":"12"}"#)?
+        ""
+    } catch { std.json.Bad { expected, .. } => expected }
+
     assert bad.contains(r#""code":"phone""#)
-    let problem: str = try { let _ = std.json.decode<Person>(r#"{"first_name":"Ada"}"#)?; "" } catch { std.json.Bad { expected, .. } => expected }
+
+    let problem: str = try {
+        let _ = std.json.decode<Person>(r#"{"first_name":"Ada"}"#)?
+        ""
+    } catch { std.json.Bad { expected, .. } => expected }
+
     assert problem.contains(r#""field":"firstName""#)
     assert problem.contains(r#""field":"first_name""#)
 }
@@ -173,7 +234,10 @@ struct Links {
 }
 
 test "text can be turned into capitals, and links cleaned up" {
-    let read = std.json.decode<Links>(r#"{"code":" ab1 ","site":"https://linkedin.com/in/ada//?trk=x"}"#)?
+    let read = std.json.decode<Links>(
+        r#"{"code":" ab1 ","site":"https://linkedin.com/in/ada//?trk=x"}"#,
+    )?
+
     assert read.code == "AB1"
     assert read.site == "https://linkedin.com/in/ada"
 }
@@ -186,24 +250,39 @@ struct Booking {
 }
 
 test "dates and times are read, and written back in UTC" {
-    let read = std.json.decode<Booking>(r#"{"day":" 2028-02-29 ","starts_at":"2026-11-06T22:05:00+01:00"}"#)?
+    let read = std.json.decode<Booking>(
+        r#"{"day":" 2028-02-29 ","starts_at":"2026-11-06T22:05:00+01:00"}"#,
+    )?
+
     assert std.time.format_date(read.day) == "2028-02-29"
     assert std.time.format_rfc3339(read.starts_at) == "2026-11-06T21:05:00Z"
     assert read.ends_at is .None
-    assert std.json.encode(read).contains(r#""day":"2028-02-29","starts_at":"2026-11-06T21:05:00Z""#)
+    assert std.json.encode(read)
+        .contains(r#""day":"2028-02-29","starts_at":"2026-11-06T21:05:00Z""#)
 }
 
 test "a date that isn't one is refused, however it's damaged" {
     for day in ["2026-02-29", "2026-13-01", "29.02.2028", "", "2028-02-29T00:00:00Z"] {
-        assert (try std.json.decode<Booking>("{\"day\":\"$day\",\"starts_at\":\"2026-11-06T22:05:00Z\"}")).is_err()
+        assert (try std.json.decode<Booking>(
+            "{\"day\":\"$day\",\"starts_at\":\"2026-11-06T22:05:00Z\"}",
+        )).is_err()
     }
-    for at in ["2026-11-06", "2026-11-06T25:00:00Z", "2026-11-06T22:05:00", "0000-01-01T00:00:00Z", "9999-12-31T23:59:59Z", "now"] {
-        assert (try std.json.decode<Booking>("{\"day\":\"2028-02-29\",\"starts_at\":\"$at\"}")).is_err()
+
+    for at in [
+        "2026-11-06", "2026-11-06T25:00:00Z", "2026-11-06T22:05:00",
+        "0000-01-01T00:00:00Z", "9999-12-31T23:59:59Z", "now",
+    ] {
+        assert (try std.json.decode<Booking>(
+            "{\"day\":\"2028-02-29\",\"starts_at\":\"$at\"}",
+        )).is_err()
     }
+
     let good = "2026-11-06T22:05:00.125+01:00"
     for i in 0..good.len() {
         for swap in ["", "0", "9", "-", "+", ":", ".", "Z", "é"] {
-            let _ = try std.json.decode<Booking>("{\"day\":\"${good[0..i]}$swap\",\"starts_at\":\"${good[0..i]}$swap${good[i + 1..good.len()]}\"}")
+            let _ = try std.json.decode<Booking>(
+                "{\"day\":\"${good[0..i]}$swap\",\"starts_at\":\"${good[0..i]}$swap${good[i + 1..good.len()]}\"}",
+            )
         }
     }
 }

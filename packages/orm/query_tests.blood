@@ -3,18 +3,28 @@ namespace aorta.orm
 priv fn slugs(posts: Vec<Post>) -> Vec<str> { [p.slug.clone() for p in posts] }
 
 /// The slugs of the posts for which `c` holds, by views.
-priv fn found(c: Condition<Post>) -> Vec<str> needs { sql.Db } fails { sql.Error } { slugs(Post.query().filter(c).order(Post.c().views, .Asc).all()?) }
+priv fn found(c: Condition<Post>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    slugs(Post.query().filter(c).order(Post.c().views, .Asc).all()?)
+}
 
 test "a query answers every row, in the order asked for" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
             assert Post.query().all()?.is_empty()
+
             sql.exec_script(ROWS)?
-            assert slugs(Post.query().order(Post.c().views, .Desc).all()?) == ["second", "third", "first"]
-            assert slugs(Post.query().order(Post.c().author_id, .Asc).order(Post.c().views, .Desc).all()?) == ["second", "first", "third"]
+
+            assert slugs(
+                Post.query().order(Post.c().views, .Desc).all()?,
+            ) == ["second", "third", "first"]
+
+            assert slugs(
+                Post.query().order(Post.c().author_id, .Asc).order(Post.c().views, .Desc).all()?,
+            ) == ["second", "first", "third"]
         }
     }
 }
@@ -23,9 +33,11 @@ test "conditions compare a column with a value of its own type" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
             sql.exec_script(ROWS)?
+
             let views = Post.c().views
             assert found(views.eq(7))? == ["third"]
             assert found(views.ne(7))? == ["first", "second"]
@@ -33,10 +45,12 @@ test "conditions compare a column with a value of its own type" {
             assert found(views.le(7))? == ["first", "third"]
             assert found(views.gt(7))? == ["second"]
             assert found(views.ge(7))? == ["third", "second"]
+
             assert found(Post.c().author_id.eq(id_of(1)))? == ["first", "second"]
             assert found(Post.c().slug.like("%ir%"))? == ["first", "third"]
             assert found(Post.c().slug.like("%IR%"))?.is_empty()
             assert found(Post.c().slug.ilike("%IR%"))? == ["first", "third"]
+
             assert User.query().filter(User.c().role.eq(.Admin)).count()? == 1
         }
     }
@@ -46,15 +60,22 @@ test "a list condition takes any text and an empty list" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
             sql.exec_script(ROWS)?
+
             let odd = r#"a "b", {c} \ d"#
             let _ = sql"UPDATE posts SET slug = $odd WHERE slug = 'third'".exec()?
-            assert found(Post.c().slug.is_in([odd.clone(), "first", "nothing", "NULL"]))? == ["first", odd.clone()]
+
+            assert found(
+                Post.c().slug.is_in([odd.clone(), "first", "nothing", "NULL"]),
+            )? == ["first", odd.clone()]
+
             assert found(Post.c().slug.not_in([odd.clone(), "first"]))? == ["second"]
             assert found(Post.c().views.is_in([5, 9]))? == ["first", "second"]
             assert found(Post.c().id.is_in([id_of(13)]))? == [odd]
+
             assert found(Post.c().views.is_in([]))?.is_empty()
             assert found(Post.c().views.not_in([]))?.len() == 3
         }
@@ -65,15 +86,33 @@ test "a column that allows NULL is compared with plain values" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
             sql.exec_script(ROWS)?
-            let .Some(ada) = User.query().filter(User.c().email.eq("ada@example.com")).first()? else { fail std.NotFound {} }
+
+            let .Some(ada) = User.query()
+                .filter(User.c().email.eq("ada@example.com"))
+                .first()?
+            else { fail std.NotFound {} }
+
             assert ada.id == id_of(1) && ada.role == .Admin
-            assert [u.id for u in User.query().filter(User.c().email.is_null()).all()?] == [id_of(3)]
+
+            assert [
+                u.id
+                for u in User.query().filter(User.c().email.is_null()).all()?
+            ] == [id_of(3)]
+
             assert User.query().filter(User.c().email.is_not_null()).count()? == 2
+
             // Cy has no email, so Cy isn't Ada either.
-            assert [u.id for u in User.query().filter(none_of([User.c().email.eq("ada@example.com")])).order(User.c().id, .Asc).all()?] == [id_of(2), id_of(3)]
+            assert [
+                u.id
+                for u in User.query()
+                    .filter(none_of([User.c().email.eq("ada@example.com")]))
+                    .order(User.c().id, .Asc)
+                    .all()?
+            ] == [id_of(2), id_of(3)]
         }
     }
 }
@@ -86,19 +125,33 @@ test "conditions combine, and those that are left out change nothing" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
             sql.exec_script(ROWS)?
+
             assert found(any_of([first(), popular()]))?.len() == 3
             assert found(all_of([by_ada(), popular()]))? == ["second"]
             assert found(all_of([by_ada(), any_of([first(), popular()])]))? == ["first", "second"]
+
             assert found(none_of([first(), popular()]))?.is_empty()
             assert found(none_of([popular()]))? == ["first"]
+
             assert slugs(Post.query().filter(by_ada()).filter(popular()).all()?) == ["second"]
+
             let wanted: Option<str> = .None
             assert found(when(wanted, { s => Post.c().slug.eq(s) }))?.len() == 3
-            assert found(all_of([when(wanted, { s => Post.c().slug.eq(s) }), first()]))? == ["first"]
-            assert found(any_of([when(wanted, { s => Post.c().slug.eq(s) }), first()]))? == ["first"]
+
+            assert found(all_of([
+                when(wanted, { s => Post.c().slug.eq(s) }),
+                first(),
+            ]))? == ["first"]
+
+            assert found(any_of([
+                when(wanted, { s => Post.c().slug.eq(s) }),
+                first(),
+            ]))? == ["first"]
+
             assert found(when(Option.Some("third"), { s => Post.c().slug.eq(s) }))? == ["third"]
         }
     }
@@ -108,13 +161,22 @@ test "a condition can be plain SQL, and plain SQL can answer entities" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
             sql.exec_script(ROWS)?
+
             let least: i64 = 8
             assert found(raw(sql"length(slug) = 5 OR views > $least"))?.len() == 3
-            assert found(all_of([raw(sql"length(slug) = 5 OR views > $least"), Post.c().views.lt(6)]))? == ["first"]
-            let posts = sql"SELECT p.* FROM posts p JOIN users u ON u.id = p.user_id WHERE u.email LIKE 'bob%'".query_as<Post>()?
+
+            assert found(all_of([
+                raw(sql"length(slug) = 5 OR views > $least"),
+                Post.c().views.lt(6),
+            ]))? == ["first"]
+
+            let posts = sql"SELECT p.* FROM posts p JOIN users u ON u.id = p.user_id WHERE u.email LIKE 'bob%'"
+                .query_as<Post>()?
+
             assert slugs(posts) == ["third"]
             assert posts[0].texts.rows is .None
         }
@@ -125,15 +187,22 @@ test "a page is a part of the rows, and counting ignores it" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
             sql.exec_script(ROWS)?
+
             let posts = Post.query().order(Post.c().views, .Asc).page(1, 1)
             assert slugs(posts.all()?) == ["third"]
             assert posts.count()? == 3
+
             assert slugs(Post.query().order(Post.c().views, .Asc).page(2, 2).all()?) == ["second"]
             assert Post.query().order(Post.c().views, .Asc).page(2, 9).all()?.is_empty()
-            let .Some(least) = Post.query().order(Post.c().views, .Asc).first()? else { fail std.NotFound {} }
+
+            let .Some(least) = Post.query().order(Post.c().views, .Asc).first()? else {
+                fail std.NotFound {}
+            }
+
             assert least.slug == "first"
             assert Post.query().filter(Post.c().views.gt(100)).first()? is .None
         }
@@ -144,14 +213,18 @@ test "only the relations asked for are loaded" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
             sql.exec_script(ROWS)?
+
             let posts = Post.query().with(Post.r().texts).order(Post.c().views, .Asc).all()?
             assert posts.len() == 3
             assert posts[0].author.row is .None
+
             let .Some(texts) = posts[0].texts.rows else { fail std.NotFound {} }
             assert [t.title.clone() for t in texts] == ["Hello", "Privet"]
+
             let .Some(none) = posts[1].texts.rows else { fail std.NotFound {} }
             assert none.is_empty()
         }
@@ -162,16 +235,24 @@ test "several rows can share the row they belong to" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
             sql.exec_script(ROWS)?
-            let posts = Post.query().with(Post.r().author).with(Post.r().texts).order(Post.c().views, .Asc).all()?
+
+            let posts = Post.query()
+                .with(Post.r().author)
+                .with(Post.r().texts)
+                .order(Post.c().views, .Asc)
+                .all()?
+
             let authors: Vec<aorta.Id> = []
             for p in posts {
                 let .Some(.Some(author)) = p.author.row else { fail std.NotFound {} }
                 authors.push(author.view().id)
                 assert author.view().posts.rows is .None
             }
+
             assert authors == [id_of(1), id_of(2), id_of(1)]
             assert posts[0].texts.rows is .Some(_)
         }
@@ -182,17 +263,28 @@ test "a relation to one row says when there is none" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
             sql.exec_script(ROWS)?
+
             let users = User.query().with(User.r().settings).order(User.c().id, .Asc).all()?
+
             let .Some(.Some(settings)) = users[0].settings.row else { fail std.NotFound {} }
             assert settings.view().dark
             assert users[1].settings.row is .Some(.None)
-            let folders = Folder.query().with(Folder.r().parent).with(Folder.r().folders).order(Folder.c().id, .Asc).all()?
+
+            let folders = Folder.query()
+                .with(Folder.r().parent)
+                .with(Folder.r().folders)
+                .order(Folder.c().id, .Asc)
+                .all()?
+
             assert folders[0].parent.row is .Some(.None)
+
             let .Some(inside) = folders[0].folders.rows else { fail std.NotFound {} }
             assert [f.name.clone() for f in inside] == ["apple", "zebra"]
+
             let .Some(.Some(root)) = folders[1].parent.row else { fail std.NotFound {} }
             assert root.view().name == "root"
         }
@@ -203,18 +295,44 @@ test "rows can be chosen by the rows they are related to" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
             sql.exec_script(ROWS)?
-            assert found(Post.r().author.has(User.c().email.eq("ada@example.com")))? == ["first", "second"]
+
+            assert found(
+                Post.r().author.has(User.c().email.eq("ada@example.com")),
+            )? == ["first", "second"]
+
             assert found(Post.r().texts.has(Text.c().title.eq("Hello")))? == ["first"]
             assert found(Post.r().texts.any())? == ["first"]
             assert found(none_of([Post.r().texts.any()]))? == ["third", "second"]
-            assert found(Post.r().author.has(User.r().settings.has(Settings.c().dark.eq(true))))? == ["first", "second"]
+
+            assert found(
+                Post.r().author.has(User.r().settings.has(Settings.c().dark.eq(true))),
+            )? == ["first", "second"]
+
             // Both ends are one table here, and one end may be NULL.
-            assert [f.name.clone() for f in Folder.query().filter(Folder.r().parent.has(Folder.c().name.eq("root"))).order(Folder.c().name, .Asc).all()?] == ["apple", "zebra"]
-            assert [f.name.clone() for f in Folder.query().filter(none_of([Folder.r().parent.any()])).all()?] == ["root"]
-            assert [f.name.clone() for f in Folder.query().filter(none_of([Folder.r().folders.any()])).order(Folder.c().name, .Asc).all()?] == ["apple", "zebra"]
+            assert [
+                f.name.clone()
+                for f in Folder.query()
+                    .filter(Folder.r().parent.has(Folder.c().name.eq("root")))
+                    .order(Folder.c().name, .Asc)
+                    .all()?
+            ] == ["apple", "zebra"]
+
+            assert [
+                f.name.clone()
+                for f in Folder.query().filter(none_of([Folder.r().parent.any()])).all()?
+            ] == ["root"]
+
+            assert [
+                f.name.clone()
+                for f in Folder.query()
+                    .filter(none_of([Folder.r().folders.any()]))
+                    .order(Folder.c().name, .Asc)
+                    .all()?
+            ] == ["apple", "zebra"]
         }
     }
 }
@@ -223,13 +341,20 @@ test "queries see what their transaction did" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script(TABLES)?
             sql.exec_script(ROWS)?
+
             sql.tx_write({ mut tx =>
                 provide { sql.InTx(tx.id()) } {
                     let _ = sql"DELETE FROM post_texts".exec()?
-                    let posts = Post.query().with(Post.r().texts).filter(Post.c().slug.eq("first")).all()?
+
+                    let posts = Post.query()
+                        .with(Post.r().texts)
+                        .filter(Post.c().slug.eq("first"))
+                        .all()?
+
                     let .Some(texts) = posts[0].texts.rows else { fail sql.Error.NotFound }
                     assert texts.is_empty()
                 }

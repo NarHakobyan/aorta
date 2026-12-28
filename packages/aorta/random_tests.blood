@@ -6,10 +6,12 @@ test "codes and passwords have the promised shape and differ every time" {
             let code = std.num.parse_u64(verification_code()?)?
             assert code >= 1000 && code <= 9999
         }
+
         let password = random_password()?
         assert password.len() == 12
         assert is_password(password)
         assert random_password()? != password
+
         assert random_text(40)?.len() == 40
         assert random_text(0)? == ""
     }

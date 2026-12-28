@@ -23,7 +23,10 @@ layer Posts.Fake: Posts needs { CurrentUser } {
     fn list() -> str { "posts" }
     fn one(id: u64) -> str { "post $id" }
     fn remove(id: u64) -> str { "removed $id" }
-    fn author() -> str { match CurrentUser.user() { .Some(user) => user.id, .None => "nobody" } }
+
+    fn author() -> str {
+        match CurrentUser.user() { .Some(user) => user.id, .None => "nobody" }
+    }
 }
 
 /// Reads `Authorization: Bearer <id>:<role>,<role>`.
@@ -32,12 +35,16 @@ layer Authenticator.Spelled: Authenticator {
         let .Some(token) = req.bearer() else { return .None }
         let parts = token.split(":")
         if parts.len() != 2 { return .None }
+
         .Some(User { id: parts[0].clone(), roles: parts[1].split(",") })
     }
 }
 
 layer App.Posts: App {
-    fn guards() -> Guards fails { GuardError } { Guards.new(Posts.Http.contract(), Posts.access_rules())? }
+    fn guards() -> Guards fails { GuardError } {
+        Guards.new(Posts.Http.contract(), Posts.access_rules())?
+    }
+
     fn run(mut call: Call) {
         provide { RequestScope(call.scope()), Posts.Fake, Posts.Http.App } { call.run() }
     }
@@ -54,6 +61,7 @@ test "a signed-in route refuses a request without a user" {
         let refused = call(http.TestReq.get("/posts/1"))?
         assert refused.status == 401
         assert refused.content_type() is .Some("application/problem+json")
+
         assert call(http.TestReq.get("/posts/1").bearer("ada:"))?.status == 200
     }
 }
@@ -68,9 +76,11 @@ test "a role route lets in a user with any of its roles" {
 test "a role route refuses everyone else" {
     provide { Authenticator.Spelled, App.Posts } {
         assert call(http.TestReq.delete("/posts/1"))?.status == 401
+
         let refused = call(http.TestReq.delete("/posts/1").bearer("cy:writer"))?
         assert refused.status == 403
         assert refused.content_type() is .Some("application/problem+json")
+
         assert call(http.TestReq.delete("/posts/1").bearer("cy:administrator"))?.status == 403
     }
 }
@@ -93,7 +103,9 @@ test "HEAD follows the rule of the GET route it stands for" {
 
 /// Can't reach wherever it keeps its users.
 layer Authenticator.Down: Authenticator {
-    fn authenticate(_req: http.Request) -> Option<User> fails { Unavailable } { fail Unavailable {} }
+    fn authenticate(_req: http.Request) -> Option<User> fails { Unavailable } {
+        fail Unavailable {}
+    }
 }
 
 test "not knowing who someone is isn't the same as nobody being there" {

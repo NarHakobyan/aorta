@@ -25,12 +25,27 @@ pub enum Failed {
 }
 
 /// Stores `bytes` as `key`, replacing what was there.
-pub fn Bucket.put(b: Bucket, key: str, content_type: str, bytes: Vec<u8>, access: Access) needs { http.Client, std.sys.Clock } fails { Failed } {
-    let req = put_request(b, key, content_type, bytes, access, basic_time(std.sys.Clock.wall())) catch { e => fail Failed.Unreachable { why: "$e" } }
+pub fn Bucket.put(b: Bucket, key: str, content_type: str, bytes: Vec<u8>, access: Access)
+    needs { http.Client, std.sys.Clock }
+    fails { Failed }
+{
+    let req = put_request(
+        b,
+        key,
+        content_type,
+        bytes,
+        access,
+        basic_time(std.sys.Clock.wall()),
+    ) catch { e => fail Failed.Unreachable { why: "$e" } }
+
     let res = http.Client.execute(req) catch { e => fail Failed.Unreachable { why: "$e" } }
     if !res.is_ok() {
         let said = std.bytes.to_str(res.body) ?? ""
-        fail Failed.Refused { status: res.status, said: said[0..said.floor_char_boundary(std.num.min(said.len(), 300))].clone() }
+
+        fail Failed.Refused {
+            status: res.status,
+            said: said[0..said.floor_char_boundary(std.num.min(said.len(), 300))].clone(),
+        }
     }
 }
 
@@ -40,8 +55,10 @@ pub fn Bucket.public_url(b: Bucket, key: str) -> str { "${b.base()}${encoded_pat
 /// The key of a file from its [[Bucket.public_url]], or `.None` for any other address.
 pub fn Bucket.key_of(b: Bucket, url: str) -> Option<str> {
     let path = std.text.strip_prefix(url, "${b.base()}/") catch { NotFound {} => return .None }
+
     let key: str = ""
     std.url.decode_component(path, mut key) catch { std.Malformed { .. } => return .None }
+
     .Some(key)
 }
 
@@ -52,43 +69,74 @@ priv fn Bucket.base(b: Bucket) -> str {
     }
 }
 
-priv fn put_request(b: Bucket, key: str, content_type: str, bytes: Vec<u8>, access: Access, time: str) -> http.ClientRequest fails { http.InvalidHeader } {
+priv fn put_request(
+    b: Bucket,
+    key: str,
+    content_type: str,
+    bytes: Vec<u8>,
+    access: Access,
+    time: str,
+) -> http.ClientRequest
+    fails { http.InvalidHeader }
+{
     let url = b.public_url(key)
     let (host, path) = host_and_path(url)
     let hash = sha256_hex(bytes)
+
     let headers: Vec<(str, str)> = [("content-type", content_type.clone()), ("host", host)]
     if access is .PublicRead { headers.push(("x-amz-acl", "public-read")) }
     headers.push(("x-amz-content-sha256", hash.clone()))
     headers.push(("x-amz-date", time.clone()))
+
     let req = http.ClientRequest.put(url)
         .with_header("Authorization", authorization(b, "PUT", path, headers, hash, time))?
         .with_bytes_body(bytes.clone())
+
     for (name, value) in headers {
         if name != "host" { req = (move req).with_header(name, value)? }
     }
+
     req
 }
 
 /// Splits `https://host:port/path`.
 priv fn host_and_path(url: str) -> (str, str) {
-    let rest = if url.starts_with("https://") { url[8..url.len()].clone() } else { url.replace("http://", "") }
+    let rest = if url.starts_with("https://") {
+        url[8..url.len()].clone()
+    } else {
+        url.replace("http://", "")
+    }
+
     let slash = rest.find("/") ?? rest.len()
     (rest[0..slash].clone(), rest[slash..rest.len()].clone())
 }
 
 /// The `Authorization` header of Amazon's Signature Version 4. `path` is already encoded, `headers`
 /// are in alphabetical order with lower-case names, and `time` is `20130524T000000Z`.
-priv fn authorization(b: Bucket, method: str, path: str, headers: Vec<(str, str)>, payload_hash: str, time: str) -> str {
+priv fn authorization(
+    b: Bucket,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    payload_hash: str,
+    time: str,
+) -> str {
     let names = std.text.join([h.0.clone() for h in headers], ";")
     let lines = std.text.join(["${h.0}:${h.1.trim()}\n" for h in headers], "")
     let canonical = "$method\n$path\n\n$lines\n$names\n$payload_hash"
+
     let day = time[0..8].clone()
     let scope = "$day/${b.aws_region}/s3/aws4_request"
     let to_sign = "AWS4-HMAC-SHA256\n$time\n$scope\n${sha256_hex(std.bytes.of_str(canonical))}"
-    let day_key = std.crypto.hmac_sha256(std.bytes.of_str("AWS4${b.secret_access_key.expose()}"), std.bytes.of_str(day))
+
+    let day_key = std.crypto.hmac_sha256(
+        std.bytes.of_str("AWS4${b.secret_access_key.expose()}"),
+        std.bytes.of_str(day),
+    )
     let region_key = std.crypto.hmac_sha256(day_key, std.bytes.of_str(b.aws_region))
     let service_key = std.crypto.hmac_sha256(region_key, std.bytes.of_str("s3"))
     let signing_key = std.crypto.hmac_sha256(service_key, std.bytes.of_str("aws4_request"))
+
     let signature = std.enc.hex_str(std.crypto.hmac_sha256(signing_key, std.bytes.of_str(to_sign)))
     "AWS4-HMAC-SHA256 Credential=${b.access_key_id}/$scope,SignedHeaders=$names,Signature=$signature"
 }
@@ -101,6 +149,8 @@ priv fn encoded_path(path: str) -> str {
 }
 
 /// `2013-05-24T00:00:00Z` as `20130524T000000Z`.
-priv fn basic_time(t: std.time.Timestamp) -> str { std.time.format_civil(std.time.utc(t), "%Y%m%dT%H%M%SZ") }
+priv fn basic_time(t: std.time.Timestamp) -> str {
+    std.time.format_civil(std.time.utc(t), "%Y%m%dT%H%M%SZ")
+}
 
 priv fn sha256_hex(bytes: Vec<u8>) -> str { std.enc.hex_str(std.crypto.sha256(bytes)) }

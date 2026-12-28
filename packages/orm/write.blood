@@ -4,6 +4,7 @@ namespace aorta.orm
 /// What an insert can say about a row: `Post.New`. `@derive(aorta.orm.Entity)` implements it.
 pub trait Draft {
     fn columns() -> Vec<str>
+
     /// A value for each of the columns, or `.None` to leave it to the column's default.
     fn values(row: Self) -> Vec<Option<sql.Val>>
 }
@@ -12,26 +13,44 @@ pub trait Draft {
 pub fn aorta.orm.internal.given<T: Column>(value: T) -> Option<sql.Val> { .Some(T.stored(value)) }
 
 /// For derived code.
-pub fn aorta.orm.internal.given_or_default<T: Column>(value: Option<T>) -> Option<sql.Val> { match value { .Some(v) => .Some(T.stored(v)), .None => .None } }
+pub fn aorta.orm.internal.given_or_default<T: Column>(value: Option<T>) -> Option<sql.Val> {
+    match value { .Some(v) => .Some(T.stored(v)), .None => .None }
+}
 
 /// For derived code.
 pub fn aorta.orm.internal.no_option<T>() -> Option<T> { .None }
 
 /// For derived code: `Post.insert(row)`, for keys that the app makes.
-pub fn aorta.orm.internal.insert<E: Entity + sql.Row, N: Draft>(row: N) -> E needs { sql.Db, std.sys.Random, std.sys.Clock } fails { sql.Error, std.os.Errno } {
+pub fn aorta.orm.internal.insert<E: Entity + sql.Row, N: Draft>(row: N) -> E
+    needs { sql.Db, std.sys.Random, std.sys.Clock }
+    fails { sql.Error, std.os.Errno }
+{
     the_one(inserted<E>(with_key<E>(N.columns()), [with_new_id(N.values(row))?])?)?
 }
 
 /// For derived code: `Post.insert_all(rows)`, for keys that the app makes.
-pub fn aorta.orm.internal.insert_all<E: Entity + sql.Row, N: Draft>(rows: Vec<N>) -> Vec<E> needs { sql.Db, std.sys.Random, std.sys.Clock } fails { sql.Error, std.os.Errno } {
+pub fn aorta.orm.internal.insert_all<E: Entity + sql.Row, N: Draft>(rows: Vec<N>) -> Vec<E>
+    needs { sql.Db, std.sys.Random, std.sys.Clock }
+    fails { sql.Error, std.os.Errno }
+{
     inserted<E>(with_key<E>(N.columns()), [with_new_id(N.values(r))? for r in rows])?
 }
 
 /// For derived code: `Country.insert(row)`, for keys that are part of the row.
-pub fn aorta.orm.internal.insert_as_is<E: Entity + sql.Row, N: Draft>(row: N) -> E needs { sql.Db } fails { sql.Error } { the_one(inserted<E>(N.columns(), [N.values(row)])?)? }
+pub fn aorta.orm.internal.insert_as_is<E: Entity + sql.Row, N: Draft>(row: N) -> E
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    the_one(inserted<E>(N.columns(), [N.values(row)])?)?
+}
 
 /// For derived code: `Country.insert_all(rows)`, for keys that are part of the row.
-pub fn aorta.orm.internal.insert_all_as_is<E: Entity + sql.Row, N: Draft>(rows: Vec<N>) -> Vec<E> needs { sql.Db } fails { sql.Error } { inserted<E>(N.columns(), [N.values(r) for r in rows])? }
+pub fn aorta.orm.internal.insert_all_as_is<E: Entity + sql.Row, N: Draft>(rows: Vec<N>) -> Vec<E>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    inserted<E>(N.columns(), [N.values(r) for r in rows])?
+}
 
 priv fn with_key<E: Entity + sql.Row>(move columns: Vec<str>) -> Vec<str> {
     let out: Vec<str> = [Entity.key_name<E>()]
@@ -39,36 +58,71 @@ priv fn with_key<E: Entity + sql.Row>(move columns: Vec<str>) -> Vec<str> {
     out
 }
 
-priv fn with_new_id(move values: Vec<Option<sql.Val>>) -> Vec<Option<sql.Val>> needs { std.sys.Random, std.sys.Clock } fails { std.os.Errno } {
+priv fn with_new_id(move values: Vec<Option<sql.Val>>) -> Vec<Option<sql.Val>>
+    needs { std.sys.Random, std.sys.Clock }
+    fails { std.os.Errno }
+{
     let out: Vec<Option<sql.Val>> = [.Some(sql.text(aorta.Id.new()?.text()))]
     out.append_move(values)
     out
 }
 
 /// Adds `rows` with one statement, so either all of them go in or none.
-priv fn inserted<E: Entity + sql.Row>(columns: Vec<str>, rows: Vec<Vec<Option<sql.Val>>>) -> Vec<E> needs { sql.Db } fails { sql.Error } {
+priv fn inserted<E: Entity + sql.Row>(columns: Vec<str>, rows: Vec<Vec<Option<sql.Val>>>) -> Vec<E>
+    needs { sql.Db }
+    fails { sql.Error }
+{
     if rows.is_empty() { return [] }
+
     let names = sql.join_queries([sql.ident(c) for c in columns], ", ")
+
     let lines: Vec<sql.Query> = []
     for row in rows {
-        let values = sql.join_queries([match v { .Some(value) => sql"$value", .None => sql"DEFAULT" } for v in row], ", ")
+        let values = sql.join_queries(
+            [match v { .Some(value) => sql"$value", .None => sql"DEFAULT" } for v in row],
+            ", ",
+        )
+
         lines.push(sql"($values)")
     }
-    sql"INSERT INTO ${sql.ident(Entity.table_name<E>())} ($names) VALUES ${sql.join_queries(lines, ", ")} RETURNING ${columns_of<E>()}".returning_all<E>()?
+
+    sql"INSERT INTO ${sql.ident(Entity.table_name<E>())} ($names) VALUES ${sql.join_queries(lines, ", ")} RETURNING ${columns_of<E>()}"
+        .returning_all<E>()?
 }
 
-priv fn the_one<E>(move rows: Vec<E>) -> E fails { sql.Error } { rows.try_remove(0) ?? fail sql.Error.NotFound }
+priv fn the_one<E>(move rows: Vec<E>) -> E fails { sql.Error } {
+    rows.try_remove(0) ?? fail sql.Error.NotFound
+}
 
 /// For derived code: `Post.find(id)`.
-pub fn aorta.orm.internal.find<E: Entity + sql.Row, K: Column>(key: K) -> Option<E> needs { sql.Db } fails { sql.Error } { Query.new<E>().filter(with_key_of<E, K>(key)).first()? }
+pub fn aorta.orm.internal.find<E: Entity + sql.Row, K: Column>(key: K) -> Option<E>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    Query.new<E>().filter(with_key_of<E, K>(key)).first()?
+}
 
 /// For derived code: `Post.delete(id)`.
-pub fn aorta.orm.internal.delete<E: Entity, K: Column>(key: K) -> bool needs { sql.Db } fails { sql.Error } { aorta.orm.internal.delete_where<E>(with_key_of<E, K>(key))? > 0 }
+pub fn aorta.orm.internal.delete<E: Entity, K: Column>(key: K) -> bool
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    aorta.orm.internal.delete_where<E>(with_key_of<E, K>(key))? > 0
+}
 
 /// For derived code: `Post.delete_where(condition)`.
-pub fn aorta.orm.internal.delete_where<E: Entity>(condition: Condition<E>) -> i64 needs { sql.Db } fails { sql.Error } { sql"DELETE FROM ${sql.ident(Entity.table_name<E>())} ${only_where(condition.made)?}".exec()? }
+pub fn aorta.orm.internal.delete_where<E: Entity>(condition: Condition<E>) -> i64
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    sql"DELETE FROM ${sql.ident(Entity.table_name<E>())} ${only_where(condition.made)?}".exec()?
+}
 
-priv fn with_key_of<E: Entity, K: Column>(key: K) -> Condition<E> { Condition { made: sql"${column_of(Entity.table_name<E>(), Entity.key_name<E>())} = ${K.stored(key)}" } }
+priv fn with_key_of<E: Entity, K: Column>(key: K) -> Condition<E> {
+    Condition {
+        made: sql"${column_of(Entity.table_name<E>(), Entity.key_name<E>())} = ${K.stored(key)}",
+    }
+}
 
 /// Refuses to reach every row by accident.
 priv fn only_where(condition: sql.Query) -> sql.Query fails { sql.Error } {
@@ -76,36 +130,56 @@ priv fn only_where(condition: sql.Query) -> sql.Query fails { sql.Error } {
     sql.where_clause(condition)
 }
 
-/// New values for some columns of some rows of `E`. Nothing happens before [[Change.run]] or [[Change.row]].
+/// New values for some columns of some rows of `E`. Nothing happens before [[Change.run]] or
+/// [[Change.row]].
 pub struct Change<E> { priv condition: sql.Query, priv names: Vec<str>, priv values: Vec<sql.Val> }
 
 /// For derived code: `Post.change(id)`.
-pub fn aorta.orm.internal.change<E: Entity, K: Column>(key: K) -> Change<E> { change_of(with_key_of<E, K>(key)) }
+pub fn aorta.orm.internal.change<E: Entity, K: Column>(key: K) -> Change<E> {
+    change_of(with_key_of<E, K>(key))
+}
 
 /// For derived code: `Post.change_where(condition)`.
-pub fn aorta.orm.internal.change_where<E: Entity>(condition: Condition<E>) -> Change<E> { change_of(condition) }
+pub fn aorta.orm.internal.change_where<E: Entity>(condition: Condition<E>) -> Change<E> {
+    change_of(condition)
+}
 
-priv fn change_of<E: Entity>(condition: Condition<E>) -> Change<E> { Change { condition: condition.made.clone(), names: [], values: [] } }
+priv fn change_of<E: Entity>(condition: Condition<E>) -> Change<E> {
+    Change { condition: condition.made.clone(), names: [], values: [] }
+}
 
 /// Writes `value` to `column`, which may be `.None` if the column allows `NULL`.
-pub fn Change.set<E: Entity, T, F: Column>(move c: Change<E>, column: Col<E, T, F>, value: F) -> Change<E> {
+pub fn Change.set<E: Entity, T, F: Column>(
+    move c: Change<E>,
+    column: Col<E, T, F>,
+    value: F,
+) -> Change<E> {
     c.names.push(column.name.clone())
     c.values.push(F.stored(value))
     c
 }
 
-/// Makes the change, and answers how many rows it reached. Fails with `Usage` when there's nothing to
-/// write, or when the condition says nothing.
-pub fn Change.run<E: Entity>(c: Change<E>) -> i64 needs { sql.Db } fails { sql.Error } { changing(c)?.exec()? }
+/// Makes the change, and answers how many rows it reached. Fails with `Usage` when there's nothing
+/// to write, or when the condition says nothing.
+pub fn Change.run<E: Entity>(c: Change<E>) -> i64 needs { sql.Db } fails { sql.Error } {
+    changing(c)?.exec()?
+}
 
-/// Makes the change, and answers the changed row, or `.None` when there was no such row. For a change
-/// that can only reach one: it fails with `Decode` if there were more, after changing them.
-pub fn Change.row<E: Entity + sql.Row>(c: Change<E>) -> Option<E> needs { sql.Db } fails { sql.Error } { sql"${changing<E>(c)?} RETURNING ${columns_of<E>()}".returning_opt<E>()? }
+/// Makes the change, and answers the changed row, or `.None` when there was no such row. For a
+/// change that can only reach one: it fails with `Decode` if there were more, after changing them.
+pub fn Change.row<E: Entity + sql.Row>(c: Change<E>) -> Option<E>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    sql"${changing<E>(c)?} RETURNING ${columns_of<E>()}".returning_opt<E>()?
+}
 
 priv fn changing<E: Entity>(c: Change<E>) -> sql.Query fails { sql.Error } {
     let sets = [sql"${sql.ident(c.names[i])} = ${c.values[i]}" for i in 0..c.names.len()]
     let updated = Entity.updated_name<E>()
     if updated != "" && !c.names.contains(updated) { sets.push(sql"${sql.ident(updated)} = now()") }
+
     if sets.is_empty() { fail sql.Error.Usage }
+
     sql"UPDATE ${sql.ident(Entity.table_name<E>())} ${sql.set_all(sets)} ${only_where(c.condition)?}"
 }

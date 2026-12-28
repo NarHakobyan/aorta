@@ -17,7 +17,13 @@ pub struct Docs {
 pub struct Undocumented { pub route: str, pub type_name: str }
 
 pub fn Docs.new(title: str, version: str) -> Docs {
-    Docs { title: title.clone(), version: version.clone(), types: Types { found: [] }, forms: [], answers: [] }
+    Docs {
+        title: title.clone(),
+        version: version.clone(),
+        types: Types { found: [] },
+        forms: [],
+        answers: [],
+    }
 }
 
 /// Describes `T` and everything in it.
@@ -30,10 +36,19 @@ pub fn Docs.with<T: Schema>(move d: Docs) -> Docs {
 /// may come with it.
 pub fn Docs.form<T: Schema>(move d: Docs, route: str, files: Vec<str>) -> Docs {
     let fields = T.schema(mut d.types)
+
     let binary = formatted("binary")
-    let uploads = json_object([("type", json_text("object")), ("properties", json_object([(f.clone(), binary.clone()) for f in files]))])
+    let uploads = json_object([
+        ("type", json_text("object")),
+        ("properties", json_object([(f.clone(), binary.clone()) for f in files])),
+    ])
+
     let multipart = json_object([("allOf", json_list([fields.clone(), uploads]))])
-    d.forms.push((route.clone(), json_object([("application/json", with_schema(fields)), ("multipart/form-data", with_schema(multipart))])))
+    d.forms.push((route.clone(), json_object([
+        ("application/json", with_schema(fields)),
+        ("multipart/form-data", with_schema(multipart)),
+    ])))
+
     d
 }
 
@@ -52,135 +67,264 @@ pub fn Docs.answers_as(move d: Docs, route: str, media: str) -> Docs {
 }
 
 /// The whole document, for the root controller's `contract` and `access_rules`.
-pub fn Docs.json(d: Docs, contract: http.ApiContract, access_rules: AccessRules) -> str fails { Undocumented } {
+pub fn Docs.json(d: Docs, contract: http.ApiContract, access_rules: AccessRules) -> str
+    fails { Undocumented }
+{
     let paths: Vec<(str, std.json.Value)> = []
     for i in 0..contract.endpoints.len() {
         let endpoint = contract.endpoints[i]
-        let rule: Rule = match access_rules.routes.get_view(i) { .Some(r) => r.rule.clone(), .None => .SignedIn }
+        let rule: Rule = match access_rules.routes.get_view(i) {
+            .Some(r) => r.rule.clone()
+            .None => .SignedIn
+        }
+
         let operation = operation_of(d, endpoint, rule)?
         let method = std.text.ascii_lower_str(http.method_name(endpoint.method))
+
         match paths.find_index({ p => p.0 == endpoint.path }) {
             .Some(i) => { paths[i].1 = with_member(paths[i].1, method, operation) }
             .None => paths.push((endpoint.path.clone(), json_object([(method, operation)])))
         }
     }
+
     let schemas: Vec<(str, std.json.Value)> = [t.clone() for t in d.types.found]
     schemas.push(("Problem", problem_schema()))
+
     json_object([
         ("openapi", json_text("3.1.0")),
         ("info", json_object([("title", json_text(d.title)), ("version", json_text(d.version))])),
         ("paths", json_object(paths)),
         ("components", json_object([
             ("schemas", json_object(schemas)),
-            ("securitySchemes", json_object([("bearer", json_object([("type", json_text("http")), ("scheme", json_text("bearer"))]))])),
+            ("securitySchemes", json_object([
+                ("bearer", json_object([
+                    ("type", json_text("http")),
+                    ("scheme", json_text("bearer")),
+                ])),
+            ])),
         ])),
     ]).encode()
 }
 
 /// What a body or an answer of one media type looks like.
-priv fn with_schema(schema: std.json.Value) -> std.json.Value { json_object([("schema", schema.clone())]) }
+priv fn with_schema(schema: std.json.Value) -> std.json.Value {
+    json_object([("schema", schema.clone())])
+}
 
 priv fn problem_schema() -> std.json.Value {
     let text = typed("string")
-    let error = json_object([("type", json_text("object")), ("properties", json_object([("field", text.clone()), ("code", text.clone()), ("message", text.clone())]))])
-    json_object([("type", json_text("object")), ("properties", json_object([
-        ("title", text.clone()),
-        ("status", typed("integer")),
-        ("code", text.clone()),
-        ("detail", text),
-        ("errors", json_object([("type", json_text("array")), ("items", error)])),
-    ]))])
+    let error = json_object([
+        ("type", json_text("object")),
+        ("properties", json_object([
+            ("field", text.clone()),
+            ("code", text.clone()),
+            ("message", text.clone()),
+        ])),
+    ])
+
+    json_object([
+        ("type", json_text("object")),
+        ("properties", json_object([
+            ("title", text.clone()),
+            ("status", typed("integer")),
+            ("code", text.clone()),
+            ("detail", text),
+            ("errors", json_object([("type", json_text("array")), ("items", error)])),
+        ])),
+    ])
 }
 
-priv fn operation_of(d: Docs, endpoint: http.EndpointContract, rule: Rule) -> std.json.Value fails { Undocumented } {
+priv fn operation_of(d: Docs, endpoint: http.EndpointContract, rule: Rule) -> std.json.Value
+    fails { Undocumented }
+{
     let route = route_key(endpoint.method, endpoint.path)
     let parameters: Vec<std.json.Value> = []
     let request: Option<std.json.Value> = .None
     let validated = false
+
     for p in endpoint.params {
         match p.location {
             .Path | .Header | .Cookie => {
-                let place: str = match p.location { .Path => "path", .Header => "header", _ => "cookie" }
-                parameters.push(parameter_of(p.wire_name, place, p.required, schema_named(d, route, p.type_name)?))
+                let place: str = match p.location {
+                    .Path => "path"
+                    .Header => "header"
+                    _ => "cookie"
+                }
+
+                parameters.push(parameter_of(
+                    p.wire_name,
+                    place,
+                    p.required,
+                    schema_named(d, route, p.type_name)?,
+                ))
             }
             .Query => {
                 validated = true
+
                 match described(d, p.type_name) {
                     .Some(whole_type) => parameters.append_move(query_fields(whole_type))
-                    .None => parameters.push(parameter_of(p.wire_name, "query", p.required, schema_named(d, route, p.type_name)?))
+                    .None => parameters.push(parameter_of(
+                        p.wire_name,
+                        "query",
+                        p.required,
+                        schema_named(d, route, p.type_name)?,
+                    ))
                 }
             }
             .Body | .Form => {
                 validated = true
-                let media: str = if p.location is .Body { "application/json" } else { "application/x-www-form-urlencoded" }
-                request = .Some(json_object([(media, with_schema(schema_named(d, route, p.type_name)?))]))
+
+                let media: str = if p.location is .Body {
+                    "application/json"
+                } else {
+                    "application/x-www-form-urlencoded"
+                }
+
+                request = .Some(json_object([
+                    (media, with_schema(schema_named(d, route, p.type_name)?)),
+                ]))
             }
-            .RawBody => { request = .Some(json_object([("application/octet-stream", json_object([]))])) }
+            .RawBody => {
+                request = .Some(json_object([("application/octet-stream", json_object([]))]))
+            }
         }
     }
+
     if d.forms.find({ f => f.0 == route }) is .Some((_, content)) {
         validated = true
         request = .Some(content.clone())
     }
 
-    let responses: Vec<(str, std.json.Value)> = [("${endpoint.status}", answer_of(d, route, endpoint)?)]
+    let responses: Vec<(str, std.json.Value)> = [
+        ("${endpoint.status}", answer_of(d, route, endpoint)?),
+    ]
+
     if !(rule is .Public) { responses.push(("401", refusal("Needs a signed-in user."))) }
-    if rule is .AnyRole { roles } { responses.push(("403", refusal("Needs one of the roles ${std.text.join(roles, ", ")}."))) }
-    if validated { responses.push(("422", refusal("Something in the request is wrong. `errors` has an entry for each field."))) }
+
+    if rule is .AnyRole { roles } {
+        responses.push(("403", refusal("Needs one of the roles ${std.text.join(roles, ", ")}.")))
+    }
+
+    if validated {
+        responses.push(("422", refusal(
+            "Something in the request is wrong. `errors` has an entry for each field.",
+        )))
+    }
+
     responses.push(("default", refusal("The request was refused or failed.")))
 
-    let group = endpoint.path.split("/").find({ step => step != "" && !step.starts_with("{") && !is_version(step) }) ?? "root"
+    let group = endpoint.path.split("/").find({ step =>
+        step != "" && !step.starts_with("{") && !is_version(step)
+    }) ?? "root"
+
     let members: Vec<(str, std.json.Value)> = [
         ("tags", json_list([json_text(group)])),
         ("operationId", json_text(operation_id(endpoint))),
     ]
+
     if endpoint.summary != "" { members.push(("summary", json_text(endpoint.summary))) }
-    members.push(("security", if rule is .Public { json_list([]) } else { json_list([json_object([("bearer", json_list([]))])]) }))
+
+    members.push(("security", if rule is .Public {
+        json_list([])
+    } else {
+        json_list([json_object([("bearer", json_list([]))])])
+    }))
+
     if parameters.len() > 0 { members.push(("parameters", json_list(parameters))) }
-    if request is .Some(content) { members.push(("requestBody", json_object([("required", .Bool { value: true }), ("content", content)]))) }
+
+    if request is .Some(content) {
+        members.push(("requestBody", json_object([
+            ("required", .Bool { value: true }),
+            ("content", content),
+        ])))
+    }
+
     members.push(("responses", json_object(responses)))
+
     json_object(members)
 }
 
 /// `v1`, `v2` and so on, which say nothing about what a route is for.
-priv fn is_version(step: str) -> bool { step.len() > 1 && step.starts_with("v") && u64_of(step[1..step.len()].clone()) is .Some(_) }
+priv fn is_version(step: str) -> bool {
+    step.len() > 1 && step.starts_with("v") && u64_of(step[1..step.len()].clone()) is .Some(_)
+}
 
 /// `get_users_id` for `GET /users/{id}`: unique, because method and path are.
 priv fn operation_id(endpoint: http.EndpointContract) -> str {
-    let steps = [s.replace("{", "").replace("}", "").replace("-", "_") for s in endpoint.path.split("/") if s != ""]
+    let steps = [
+        s.replace("{", "").replace("}", "").replace("-", "_")
+        for s in endpoint.path.split("/")
+        if s != ""
+    ]
+
     std.text.ascii_lower_str("${http.method_name(endpoint.method)}_${std.text.join(steps, "_")}")
 }
 
-priv fn parameter_of(name: str, place: str, required: bool, schema: std.json.Value) -> std.json.Value {
-    json_object([("name", json_text(name)), ("in", json_text(place)), ("required", .Bool { value: required }), ("schema", schema.clone())])
+priv fn parameter_of(
+    name: str,
+    place: str,
+    required: bool,
+    schema: std.json.Value,
+) -> std.json.Value {
+    json_object([
+        ("name", json_text(name)),
+        ("in", json_text(place)),
+        ("required", .Bool { value: required }),
+        ("schema", schema.clone()),
+    ])
 }
 
 /// One parameter for each property of a type that's read from the query string.
 priv fn query_fields(whole_type: std.json.Value) -> Vec<std.json.Value> {
-    let required: Vec<str> = match whole_type.get_view("required") { .Some(.List { items }) => [i.as_str() ?? "" for i in items.view_of()], _ => [] }
+    let required: Vec<str> = match whole_type.get_view("required") {
+        .Some(.List { items }) => [i.as_str() ?? "" for i in items.view_of()]
+        _ => []
+    }
+
     let out: Vec<std.json.Value> = []
     if whole_type.get_view("properties") is .Some(properties) {
-        for (name, schema) in members_of(properties.to_owned()) { out.push(parameter_of(name, "query", required.contains(name), schema)) }
+        for (name, schema) in members_of(properties.to_owned()) {
+            out.push(parameter_of(name, "query", required.contains(name), schema))
+        }
     }
+
     out
 }
 
 priv fn refusal(why: str) -> std.json.Value {
-    json_object([("description", json_text(why)), ("content", json_object([("application/problem+json", with_schema(reference("Problem")))]))])
+    json_object([
+        ("description", json_text(why)),
+        ("content", json_object([
+            ("application/problem+json", with_schema(reference("Problem"))),
+        ])),
+    ])
 }
 
-priv fn answer_of(d: Docs, route: str, endpoint: http.EndpointContract) -> std.json.Value fails { Undocumented } {
-    if endpoint.response_type == "()" { return json_object([("description", json_text("Done, with an empty body."))]) }
+priv fn answer_of(d: Docs, route: str, endpoint: http.EndpointContract) -> std.json.Value
+    fails { Undocumented }
+{
+    if endpoint.response_type == "()" {
+        return json_object([("description", json_text("Done, with an empty body."))])
+    }
+
     if d.answers.find({ a => a.0 == route }) is .Some((_, content)) {
         return json_object([("description", json_text("Success.")), ("content", content)])
     }
+
     let schema = schema_named(d, route, endpoint.response_type)?
     let media: str = if endpoint.response_type == "str" { "text/plain" } else { "application/json" }
-    json_object([("description", json_text("Success.")), ("content", json_object([(media, with_schema(schema))]))])
+
+    json_object([
+        ("description", json_text("Success.")),
+        ("content", json_object([(media, with_schema(schema))])),
+    ])
 }
 
 priv fn described(d: Docs, type_name: str) -> Option<std.json.Value> {
-    match d.types.found.find({ t => t.0 == type_name }) { .Some((_, schema)) => .Some(schema.clone()), .None => .None }
+    match d.types.found.find({ t => t.0 == type_name }) {
+        .Some((_, schema)) => .Some(schema.clone())
+        .None => .None
+    }
 }
 
 /// The schema of a type the contract only knows by name.
@@ -195,15 +339,32 @@ priv fn schema_named(d: Docs, route: str, type_name: str) -> std.json.Value fail
         "Id" | "Uuid" => return Schema.schema<Id>(mut types)
         _ => {}
     }
-    if argument_of(type_name, "Vec<") is .Some(inner) { return json_object([("type", json_text("array")), ("items", schema_named(d, route, inner)?)]) }
-    if argument_of(type_name, "Option<") is .Some(inner) { return or_null(schema_named(d, route, inner)?) }
-    if !d.types.found.any({ t => t.0 == type_name }) { fail Undocumented { route: route.clone(), type_name: type_name.clone() } }
+
+    if argument_of(type_name, "Vec<") is .Some(inner) {
+        return json_object([
+            ("type", json_text("array")),
+            ("items", schema_named(d, route, inner)?),
+        ])
+    }
+
+    if argument_of(type_name, "Option<") is .Some(inner) {
+        return or_null(schema_named(d, route, inner)?)
+    }
+
+    if !d.types.found.any({ t => t.0 == type_name }) {
+        fail Undocumented { route: route.clone(), type_name: type_name.clone() }
+    }
+
     reference(type_name)
 }
 
 /// `Post` out of `Vec<Post>`, when `start` is `Vec<`.
 priv fn argument_of(type_name: str, start: str) -> Option<str> {
-    if type_name.starts_with(start) && type_name.ends_with(">") { .Some(type_name[start.len()..type_name.len() - 1].clone()) } else { .None }
+    if type_name.starts_with(start) && type_name.ends_with(">") {
+        .Some(type_name[start.len()..type_name.len() - 1].clone())
+    } else {
+        .None
+    }
 }
 
 // Swagger UI, from a fixed version on a public CDN. The hashes keep the browser from running
@@ -217,6 +378,11 @@ pub fn docs_page(title: str, json_path: str) -> http.Response {
     let script = "SwaggerUIBundle({ url: ${std.json.encode(json_path)}, dom_id: '#docs', persistAuthorization: true })"
     let hash = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(script)), .Standard)
     let page = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width\">\n<title>${title.replace("&", "&amp;").replace("<", "&lt;")}</title>\n<link rel=\"stylesheet\" href=\"$SWAGGER/swagger-ui.css\" integrity=\"$SWAGGER_CSS_HASH\" crossorigin=\"anonymous\">\n</head>\n<body>\n<div id=\"docs\"></div>\n<script src=\"$SWAGGER/swagger-ui-bundle.js\" integrity=\"$SWAGGER_JS_HASH\" crossorigin=\"anonymous\"></script>\n<script>$script</script>\n</body>\n</html>\n"
-    http.Response.text(200, page).with_content_type("text/html; charset=utf-8")
-        .with_header("Content-Security-Policy", "default-src 'none'; connect-src 'self'; img-src 'self' data:; style-src $SWAGGER/ 'unsafe-inline'; script-src $SWAGGER/ 'sha256-$hash'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+
+    http.Response.text(200, page)
+        .with_content_type("text/html; charset=utf-8")
+        .with_header(
+            "Content-Security-Policy",
+            "default-src 'none'; connect-src 'self'; img-src 'self' data:; style-src $SWAGGER/ 'unsafe-inline'; script-src $SWAGGER/ 'sha256-$hash'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+        )
 }

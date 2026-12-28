@@ -28,6 +28,7 @@ service Gardener {
 layer Gardener.Live: Gardener needs { Diary } {
     fn planted(e: Planted) fails { Dry, Pest, Stopped } {
         Diary.add("planted ${e.name}")
+
         match e.name {
             "dry" => fail Dry { days: 3, why: "no rain" }
             "snail" => fail Pest.Snail
@@ -37,6 +38,7 @@ layer Gardener.Live: Gardener needs { Diary } {
             _ => {}
         }
     }
+
     fn planted_elsewhere(e: garden.Planted) { Diary.add("planted in bed ${e.bed}") }
     fn weather(e: Weather) fails { Stopped } { Diary.add("$e") }
 }
@@ -55,12 +57,14 @@ bundle NeighbourModule = { Neighbour.Live, Neighbour.Handler }
 test "each event reaches every handler that takes it, and no other" {
     provide { std.Log.Null } {
         let lines = no_lines()
+
         provide { Diary.Kept(lines), EventBus.Live, GardenModule, NeighbourModule } {
             publish(Planted { name: "rose" })
             publish(garden.Planted { bed: 7 })
             publish(Weather.Rain { mm: 4 })
             deliver()
         }
+
         let done = lines_of(move lines)
         done.sort()
         assert done == ["Weather.Rain { mm: 4 }", "planted in bed 7", "planted rose", "saw rose"]
@@ -70,18 +74,22 @@ test "each event reaches every handler that takes it, and no other" {
 fn failing(name: str) -> (u64, Vec<str>) needs { std.sys.Clock } {
     let lines = no_lines()
     let buffer = log.Ring.Buffer.new(8)
+
     provide { std.Log.Null, log.Ring(buffer) } {
         provide { Diary.Kept(lines), EventBus.Live, GardenModule, NeighbourModule } {
             publish(Planted { name: name.clone() })
             deliver()
         }
     }
+
     (lines_of(move lines).len(), logged(move buffer))
 }
 
 test "a handler that fails is logged with its error, and the others still run" {
     provide { std.sys.Clock.Fixed } {
-        let start = "event handler failed handler=Gardener.planted event=aorta.events.Planted error="
+        let start =
+            "event handler failed handler=Gardener.planted event=aorta.events.Planted error="
+
         assert failing("rose") == (2, [])
         assert failing("dry") == (2, ["${start}Dry { days: 3, why: no rain }"])
         assert failing("snail") == (2, ["${start}Pest.Snail"])
@@ -95,10 +103,16 @@ test "an event that can't be read is logged, without what it says" {
     provide { std.sys.Clock.Fixed } {
         let buffer = log.Ring.Buffer.new(8)
         let lines = no_lines()
+
         provide { std.Log.Null, log.Ring(buffer) } {
-            provide { Diary.Kept(lines), EventBus.Live, NeighbourModule } { EventHandlers.handle(Envelope { name: Event.event_name<Planted>(), body: "secret" }) }
+            provide { Diary.Kept(lines), EventBus.Live, NeighbourModule } {
+                EventHandlers.handle(Envelope { name: Event.event_name<Planted>(), body: "secret" })
+            }
         }
-        assert logged(move buffer) == ["event handler skipped: the event can't be read handler=Neighbour.planted event=aorta.events.Planted"]
+
+        assert logged(move buffer) == [
+            "event handler skipped: the event can't be read handler=Neighbour.planted event=aorta.events.Planted",
+        ]
         assert lines_of(move lines) == []
     }
 }

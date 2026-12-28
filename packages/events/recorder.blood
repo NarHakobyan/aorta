@@ -7,8 +7,8 @@ pub service EventBus.RecorderControl {
     fn envelopes() -> Vec<Envelope>
 }
 
-/// Keeps every published event for a test to look at, instead of delivering it. It doesn't follow transactions, so it
-/// also has the events of those that were rolled back.
+/// Keeps every published event for a test to look at, instead of delivering it. It doesn't follow
+/// transactions, so it also has the events of those that were rolled back.
 pub layer EventBus.Recorder: EventBus, EventBus.RecorderControl, EventHandlers {
     let kept: std.sync.Mutex<Vec<Envelope>> = std.sync.Mutex.new([])
 
@@ -18,11 +18,17 @@ pub layer EventBus.Recorder: EventBus, EventBus.RecorderControl, EventHandlers {
     fn handle(_e: Envelope) {}
 }
 
-/// The events of type `E` that were published so far, oldest first: `aorta.events.recorded<PostCreated>()?`.
-pub fn recorded<E: Event + std.Json>() -> Vec<E> needs { EventBus.RecorderControl } fails { std.json.Bad } {
+/// The events of type `E` that were published so far, oldest first:
+/// `aorta.events.recorded<PostCreated>()?`.
+pub fn recorded<E: Event + std.Json>() -> Vec<E>
+    needs { EventBus.RecorderControl }
+    fails { std.json.Bad }
+{
     let out: Vec<E> = []
+
     for e in EventBus.RecorderControl.envelopes() {
         if e.name == Event.event_name<E>() { out.push(std.json.decode<E>(e.body)?) }
     }
+
     out
 }

@@ -20,22 +20,37 @@ test "every type of column is read as it was written" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
         defer db.close()?
+
         provide { sql.pg.Pooled(db.pool) } {
             sql.exec_script("""
                 CREATE TABLE samples (id uuid PRIMARY KEY, flag boolean NOT NULL, small smallint NOT NULL, medium integer NOT NULL, large bigint NOT NULL,
                     half real NOT NULL, whole double precision NOT NULL, day date NOT NULL, moment timestamptz NOT NULL, bytes bytea NOT NULL, note text);
                 INSERT INTO samples VALUES ('0198f0a2-7c1b-7d3e-8f00-000000000001', true, -3, 70000, 5000000000, 0.5, 1.25, '2026-12-28', '2026-12-28 10:00:00.5+04', '\\x00ff', NULL);
                 """)?
+
             let .Some(s) = Sample.query().first()? else { fail std.NotFound {} }
+
             assert s.flag && s.small == -3 && s.medium == 70000 && s.large == 5000000000
             assert s.half == 0.5 && s.whole == 1.25
             assert std.time.format_date(s.day) == "2026-12-28"
             assert std.time.format_rfc3339(s.moment) == "2026-12-28T06:00:00.5Z"
             assert s.bytes == [0, 255]
             assert s.note is .None
+
             // Each type can also be sent.
             let c = Sample.c()
-            let same = all_of([c.flag.eq(s.flag), c.small.eq(s.small), c.medium.eq(s.medium), c.large.eq(s.large), c.half.eq(s.half), c.whole.eq(s.whole), c.day.eq(s.day), c.moment.eq(s.moment), c.bytes.eq(s.bytes)])
+            let same = all_of([
+                c.flag.eq(s.flag),
+                c.small.eq(s.small),
+                c.medium.eq(s.medium),
+                c.large.eq(s.large),
+                c.half.eq(s.half),
+                c.whole.eq(s.whole),
+                c.day.eq(s.day),
+                c.moment.eq(s.moment),
+                c.bytes.eq(s.bytes),
+            ])
+
             assert Sample.query().filter(same).count()? == 1
         }
     }
@@ -43,9 +58,17 @@ test "every type of column is read as it was written" {
 
 test "a time is read in whatever zone the database writes it" {
     let noon = std.time.parse_rfc3339("2026-12-28T12:00:00Z")?
-    for text in ["2026-12-28 12:00:00+00", "2026-12-28 16:00:00+04", "2026-12-28 17:30:00+05:30", "2026-12-28 08:30:00-03:30", "2026-12-28 12:00:00.000000+00"] {
+
+    for text in [
+        "2026-12-28 12:00:00+00",
+        "2026-12-28 16:00:00+04",
+        "2026-12-28 17:30:00+05:30",
+        "2026-12-28 08:30:00-03:30",
+        "2026-12-28 12:00:00.000000+00",
+    ] {
         assert Column.loaded<std.time.Timestamp>(sql.text(text))? == noon
     }
+
     for text in ["", "infinity", "0044-03-15 12:00:00+00 BC", "2026-12-28"] {
         assert (try Column.loaded<std.time.Timestamp>(sql.text(text))) is .Err(_)
     }

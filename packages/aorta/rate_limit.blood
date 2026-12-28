@@ -19,12 +19,19 @@ pub layer RateLimiter.Off: RateLimiter {
 priv const MAX_TRACKED: u64 = 100_000
 
 /// Allows `requests` per `per_secs` seconds for each client on each route, counted in this process.
-pub layer RateLimiter.Memory(requests: u64, per_secs: u64): RateLimiter needs { std.sys.Clock } fails { ratelimit.Error } {
-    let buckets: std.sync.Shared<std.sync.Mutex<ratelimit.KeyedLimiter<str>>> = new_buckets(requests, per_secs)?
+pub layer RateLimiter.Memory(requests: u64, per_secs: u64): RateLimiter
+    needs { std.sys.Clock }
+    fails { ratelimit.Error }
+{
+    let buckets: std.sync.Shared<std.sync.Mutex<ratelimit.KeyedLimiter<str>>> =
+        new_buckets(requests, per_secs)?
 
     fn wait_secs(key: str) -> Option<u64> {
         let now = std.sys.Clock.now()
-        let decision = std.sync.Shared.with_mutex(buckets, { mut b => b.check(key, now) ?? ratelimit.Decision.Allowed })
+        let decision = std.sync.Shared.with_mutex(buckets, { mut b =>
+            b.check(key, now) ?? ratelimit.Decision.Allowed
+        })
+
         match decision {
             .Allowed => .None
             .Denied { retry_after_ns } => .Some(retry_after_ns / 1_000_000_000 + 1)
@@ -33,9 +40,19 @@ pub layer RateLimiter.Memory(requests: u64, per_secs: u64): RateLimiter needs { 
     }
 }
 
-priv fn new_buckets(requests: u64, per_secs: u64) -> std.sync.Shared<std.sync.Mutex<ratelimit.KeyedLimiter<str>>> fails { ratelimit.Error } {
+priv fn new_buckets(
+    requests: u64,
+    per_secs: u64,
+) -> std.sync.Shared<std.sync.Mutex<ratelimit.KeyedLimiter<str>>>
+    fails { ratelimit.Error }
+{
     let rate = ratelimit.Rate.per_period(requests, per_secs * 1_000_000_000)?
-    let limiter = ratelimit.KeyedLimiter.new<str>(ratelimit.KeyedConfig { rate, burst: requests, max_keys: MAX_TRACKED })?
+    let limiter = ratelimit.KeyedLimiter.new<str>(ratelimit.KeyedConfig {
+        rate,
+        burst: requests,
+        max_keys: MAX_TRACKED,
+    })?
+
     std.sync.Shared.new_mutex<ratelimit.KeyedLimiter<str>>(move limiter)
 }
 
@@ -43,14 +60,21 @@ priv fn new_buckets(requests: u64, per_secs: u64) -> std.sync.Shared<std.sync.Mu
 /// without a trusted proxy in front all clients look the same.
 priv fn client_of(options: Options, req: http.Request) -> str {
     if !options.behind_proxy { return "direct" }
+
     // Each proxy appends the address it saw. Only the last one was written by our own proxy.
     let hops = (req.header("X-Forwarded-For") ?? "").split(",")
     let last = hops[hops.len() - 1].trim()
+
     if last == "" { "direct" } else { last }
 }
 
-priv fn over_limit(options: Options, req: http.Request) -> Option<http.Response> needs { RateLimiter } {
+priv fn over_limit(options: Options, req: http.Request) -> Option<http.Response>
+    needs { RateLimiter }
+{
     let .Some(path) = req.route_pattern() else { return .None }
-    let .Some(secs) = RateLimiter.wait_secs("${client_of(options, req)} ${route_key(req.method(), path)}") else { return .None }
+    let .Some(secs) = RateLimiter.wait_secs(
+        "${client_of(options, req)} ${route_key(req.method(), path)}",
+    ) else { return .None }
+
     .Some(http.Response.status_problem(429).with_header("Retry-After", "$secs"))
 }

@@ -1,8 +1,9 @@
 /// Events, and how they travel.
 namespace aorta.events
 
-/// Something that has happened in the application, which other parts may react to. It travels as JSON, so derive that
-/// too: `@derive(std.Json, aorta.events.Event)`, or `aorta.Output` instead of `std.Json` for a type with times.
+/// Something that has happened in the application, which other parts may react to. It travels as
+/// JSON, so derive that too: `@derive(std.Json, aorta.events.Event)`, or `aorta.Output` instead of
+/// `std.Json` for a type with times.
 @deriver(derive_event, uses: [])
 pub trait Event {
     /// Tells this event apart from every other. Derived, it's the type's full name.
@@ -21,13 +22,20 @@ pub struct Envelope {
 /// Deriver behind [[Event]].
 pub fn derive_event(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let info = std.meta.def_info(s, s.target)
+
     match info.shape {
         .Struct { .. } | .Enum { .. } => {}
-        _ => fail std.meta.Refused { field: "", reason: "@derive(aorta.events.Event) goes on a struct or an enum" }
+        _ => fail std.meta.Refused {
+            field: "",
+            reason: "@derive(aorta.events.Event) goes on a struct or an enum",
+        }
     }
+
     std.meta.check_target_non_linear(s)?
     std.meta.check_target_non_generic(s, "aorta.events.Event")?
+
     let b = std.meta.builder(s)
     let name = std.meta.str_lit(mut b, info.path)
+
     std.meta.emit(b, [std.meta.ImplFn { name: "event_name", overflow: .Default, body: name }])
 }

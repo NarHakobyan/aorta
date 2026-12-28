@@ -2,58 +2,126 @@
 namespace aorta.orm
 
 @derive(sql.Row)
-priv struct ColumnFound { table_name: str, name: str, sql_type: str, nullable: bool, default_value: str, special: bool, choices: str }
+priv struct ColumnFound {
+    table_name: str,
+    name: str,
+    sql_type: str,
+    nullable: bool,
+    default_value: str,
+    special: bool,
+    choices: str,
+}
 
 @derive(sql.Row)
-priv struct RuleFound { table_name: str, name: str, kind: str, columns: str, other_table: str, other_columns: str, on_delete: str, on_update: str }
+priv struct RuleFound {
+    table_name: str,
+    name: str,
+    kind: str,
+    columns: str,
+    other_table: str,
+    other_columns: str,
+    on_delete: str,
+    on_update: str,
+}
 
 @derive(sql.Row)
-priv struct IndexFound { table_name: str, name: str, is_unique: bool, columns: str, special: bool }
+priv struct IndexFound {
+    table_name: str,
+    name: str,
+    is_unique: bool,
+    columns: str,
+    special: bool,
+}
 
 @derive(sql.Row)
 priv struct OtherFound { what: str, name: str, table_name: str }
 
 // Names with a line break in them would be cut in two here. Nobody has those.
-priv fn lines_of(text: str) -> Vec<str> { if text == "" { [] } else { text.split("\n") } }
-
-/// What PostgreSQL says about the tables of one schema.
-priv struct Catalog { columns: Vec<ColumnFound>, rules: Vec<RuleFound>, indexes: Vec<IndexFound> }
-
-priv fn catalog_of(schema: str) -> Catalog needs { sql.Db } fails { sql.Error } {
-    Catalog { columns: columns_in(schema)?, rules: rules_in_schema(schema)?, indexes: indexes_in(schema)? }
+priv fn lines_of(text: str) -> Vec<str> {
+    if text == "" { [] } else { text.split("\n") }
 }
 
-priv fn tables_in(schema: str) -> Vec<Table> needs { sql.Db } fails { sql.Error } { tables_of(catalog_of(schema)?) }
+/// What PostgreSQL says about the tables of one schema.
+priv struct Catalog {
+    columns: Vec<ColumnFound>,
+    rules: Vec<RuleFound>,
+    indexes: Vec<IndexFound>,
+}
 
-/// The tables of a schema by name, each with its columns in order. The defaults and types are spelled
-/// the way PostgreSQL does, so that two schemas can be compared.
+priv fn catalog_of(schema: str) -> Catalog needs { sql.Db } fails { sql.Error } {
+    Catalog {
+        columns: columns_in(schema)?,
+        rules: rules_in_schema(schema)?,
+        indexes: indexes_in(schema)?,
+    }
+}
+
+priv fn tables_in(schema: str) -> Vec<Table> needs { sql.Db } fails { sql.Error } {
+    tables_of(catalog_of(schema)?)
+}
+
+/// The tables of a schema by name, each with its columns in order. The defaults and types are
+/// spelled the way PostgreSQL does, so that two schemas can be compared.
 priv fn tables_of(found: Catalog) -> Vec<Table> {
     let out: Vec<Table> = []
     for c in found.columns {
-        if out.is_empty() || out[out.len() - 1].name != c.table_name { out.push(Table { name: c.table_name.clone(), columns: [], key: Rule { columns: [] } }) }
+        if out.is_empty() || out[out.len() - 1].name != c.table_name {
+            out.push(Table { name: c.table_name.clone(), columns: [], key: Rule { columns: [] } })
+        }
+
         let last = out.len() - 1
-        out[last].columns.push(TableColumn { name: c.name.clone(), sql_type: c.sql_type.clone(), choices: lines_of(c.choices), nullable: c.nullable, default: c.default_value.clone(), special: c.special })
+        out[last].columns.push(TableColumn {
+            name: c.name.clone(),
+            sql_type: c.sql_type.clone(),
+            choices: lines_of(c.choices),
+            nullable: c.nullable,
+            default: c.default_value.clone(),
+            special: c.special,
+        })
     }
+
     for r in found.rules {
         let .Some(i) = place_of(out, r.table_name) else { continue }
         let columns = lines_of(r.columns)
+
         match r.kind {
             "p" => out[i].key = Rule { name: r.name.clone(), columns }
             "u" => out[i].uniques.push(Rule { name: r.name.clone(), columns })
-            "f" => out[i].links.push(Link { name: r.name.clone(), columns, table: r.other_table.clone(), keys: lines_of(r.other_columns), on_delete: action_named(r.on_delete), on_update: action_named(r.on_update) })
+            "f" => out[i].links.push(Link {
+                name: r.name.clone(),
+                columns,
+                table: r.other_table.clone(),
+                keys: lines_of(r.other_columns),
+                on_delete: action_named(r.on_delete),
+                on_update: action_named(r.on_update),
+            })
             _ => {}
         }
     }
+
     for x in found.indexes {
         let .Some(i) = place_of(out, x.table_name) else { continue }
         if x.special { continue }
-        let rule = Rule { name: x.name.clone(), columns: lines_of(x.columns), as_index: x.is_unique }
-        if x.is_unique { out[i].uniques.push(rule) } else { out[i].indexes.push(rule) }
+
+        let rule = Rule {
+            name: x.name.clone(),
+            columns: lines_of(x.columns),
+            as_index: x.is_unique,
+        }
+
+        if x.is_unique {
+            out[i].uniques.push(rule)
+        } else {
+            out[i].indexes.push(rule)
+        }
     }
+
     out
 }
 
-priv fn place_of(tables: Vec<Table>, name: str) -> Option<u64> { tables.find_index({ t => t.name == name }) }
+priv fn place_of(tables: Vec<Table>, name: str) -> Option<u64> {
+    tables.find_index({ t => t.name == name })
+}
 
 priv fn action_named(letter: str) -> str {
     match letter {
@@ -66,14 +134,38 @@ priv fn action_named(letter: str) -> str {
 }
 
 /// What `schema`, whose tables are in `found`, has besides `tables` that an entity can't describe.
-priv fn others_in(schema: str, found: Catalog, tables: Vec<str>) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+priv fn others_in(schema: str, found: Catalog, tables: Vec<str>) -> Vec<str>
+    needs { sql.Db }
+    fails { sql.Error }
+{
     let out: Vec<str> = []
-    for r in found.rules { if (r.kind == "c" || r.kind == "x") && tables.contains(r.table_name) { out.push("the check rule ${r.name} on ${r.table_name}") } }
-    for x in found.indexes { if x.special && tables.contains(x.table_name) { out.push("the index ${x.name} on ${x.table_name}") } }
-    for c in found.columns { if c.special && tables.contains(c.table_name) { out.push("${c.table_name}.${c.name}, which the database fills in itself") } }
-    for o in other_things_in(schema)? {
-        if o.what == "view" { out.push("the view ${o.name}") } else if tables.contains(o.table_name) { out.push("the trigger ${o.name} on ${o.table_name}") }
+
+    for r in found.rules {
+        if (r.kind == "c" || r.kind == "x") && tables.contains(r.table_name) {
+            out.push("the check rule ${r.name} on ${r.table_name}")
+        }
     }
+
+    for x in found.indexes {
+        if x.special && tables.contains(x.table_name) {
+            out.push("the index ${x.name} on ${x.table_name}")
+        }
+    }
+
+    for c in found.columns {
+        if c.special && tables.contains(c.table_name) {
+            out.push("${c.table_name}.${c.name}, which the database fills in itself")
+        }
+    }
+
+    for o in other_things_in(schema)? {
+        if o.what == "view" {
+            out.push("the view ${o.name}")
+        } else if tables.contains(o.table_name) {
+            out.push("the trigger ${o.name} on ${o.table_name}")
+        }
+    }
+
     out
 }
 
@@ -107,7 +199,8 @@ priv fn rules_in_schema(schema: str) -> Vec<RuleFound> needs { sql.Db } fails { 
         """.query_as<RuleFound>()?
 }
 
-/// Indexes that no primary key or unique rule made. One is special if it isn't a plain index of columns.
+/// Indexes that no primary key or unique rule made. One is special if it isn't a plain index of
+/// columns.
 priv fn indexes_in(schema: str) -> Vec<IndexFound> needs { sql.Db } fails { sql.Error } {
     sql"""
         SELECT c.relname AS table_name, x.relname AS name, i.indisunique AS is_unique,

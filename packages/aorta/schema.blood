@@ -1,7 +1,8 @@
 /// Describing types to the clients of an application, as JSON Schema.
 namespace aorta
 
-/// A type that can describe its JSON. `@derive(aorta.Input)` and `@derive(aorta.Output)` implement it.
+/// A type that can describe its JSON. `@derive(aorta.Input)` and
+/// `@derive(aorta.Output)` implement it.
 pub trait Schema {
     /// The schema of this type. A type with a name adds itself to `types` and answers a reference.
     fn schema(mut types: Types) -> std.json.Value
@@ -28,18 +29,24 @@ pub struct Output.Attrs {
     outputs: ["impl aorta.Input for {T}", "impl std.Json for {T}", "impl aorta.Schema for {T}"],
     uses: [
         Input, Input.Attrs, Schema, std.Json, std.json.Value, std.Option, Raw, FieldErrors,
-        aorta.internal.Object, aorta.internal.open, aorta.internal.closed_clean, aorta.internal.field, aorta.internal.field_if_there,
-        aorta.internal.holding, aorta.internal.holding_if_some, aorta.internal.has_inner, aorta.internal.inner, aorta.internal.taken,
-        aorta.internal.there, aorta.internal.one_of, aorta.internal.object_of, aorta.internal.nothing, aorta.internal.written, aorta.internal.choice_of,
+        aorta.internal.Object, aorta.internal.open, aorta.internal.closed_clean,
+        aorta.internal.field, aorta.internal.field_if_there,
+        aorta.internal.holding, aorta.internal.holding_if_some,
+        aorta.internal.has_inner, aorta.internal.inner, aorta.internal.taken, aorta.internal.there,
+        aorta.internal.one_of, aorta.internal.object_of, aorta.internal.nothing,
+        aorta.internal.written, aorta.internal.choice_of,
         aorta.internal.to_json, aorta.internal.from_json, aorta.internal.absent,
-        aorta.internal.schema_of, aorta.internal.rule_schema, aorta.internal.object_schema, aorta.internal.choice_schema, aorta.internal.is_new,
-        aorta.internal.not_blank, aorta.internal.or_null, aorta.internal.reference,
+        aorta.internal.schema_of, aorta.internal.rule_schema, aorta.internal.object_schema,
+        aorta.internal.choice_schema, aorta.internal.is_new, aorta.internal.not_blank,
+        aorta.internal.or_null, aorta.internal.reference,
     ],
 )
 pub trait Output {}
 
 /// Describes `name`, replacing what was there.
-priv fn describe(mut types: Types, name: str, schema: std.json.Value) { set_member(mut types.found, name, schema) }
+priv fn describe(mut types: Types, name: str, schema: std.json.Value) {
+    set_member(mut types.found, name, schema)
+}
 
 /// Sets `name` to `value`, at the end if it's new.
 priv fn set_member(mut members: Vec<(str, std.json.Value)>, name: str, value: std.json.Value) {
@@ -57,6 +64,7 @@ priv fn json_object(move members: Vec<(str, std.json.Value)>) -> std.json.Value 
         keys.push(key)
         values.push(value)
     }
+
     .Object { keys: move keys.items, values: move values.items }
 }
 
@@ -71,7 +79,9 @@ priv fn json_list(items: Vec<std.json.Value>) -> std.json.Value {
 priv fn typed(kind: str) -> std.json.Value { json_object([("type", json_text(kind))]) }
 
 /// The schema of text with a `format`.
-priv fn formatted(format: str) -> std.json.Value { json_object([("type", json_text("string")), ("format", json_text(format))]) }
+priv fn formatted(format: str) -> std.json.Value {
+    json_object([("type", json_text("string")), ("format", json_text(format))])
+}
 
 /// `object` with `name` set to `value`, at the end if it's new.
 priv fn with_member(object: std.json.Value, name: str, value: std.json.Value) -> std.json.Value {
@@ -82,35 +92,71 @@ priv fn with_member(object: std.json.Value, name: str, value: std.json.Value) ->
 
 priv fn members_of(object: std.json.Value) -> Vec<(str, std.json.Value)> {
     let out: Vec<(str, std.json.Value)> = []
+
     if object is .Object { keys, values } {
         let names = keys.view_of()
         for i in 0..names.len() { out.push((names[i].clone(), values[i].clone())) }
     }
+
     out
 }
 
-priv fn reference(name: str) -> std.json.Value { json_object([("$$ref", json_text("#/components/schemas/$name"))]) }
+priv fn reference(name: str) -> std.json.Value {
+    json_object([("$$ref", json_text("#/components/schemas/$name"))])
+}
 
-impl Schema for str { fn schema(mut _types: Types) -> std.json.Value { typed("string") } }
-impl Schema for bool { fn schema(mut _types: Types) -> std.json.Value { typed("boolean") } }
-impl Schema for u64 { fn schema(mut _types: Types) -> std.json.Value { json_object([("type", json_text("integer")), ("minimum", std.json.Value.from_u64(0))]) } }
-impl Schema for i64 { fn schema(mut _types: Types) -> std.json.Value { typed("integer") } }
-impl Schema for f64 { fn schema(mut _types: Types) -> std.json.Value { typed("number") } }
-impl Schema for std.Uuid { fn schema(mut _types: Types) -> std.json.Value { formatted("uuid") } }
-impl Schema for std.time.Date { fn schema(mut _types: Types) -> std.json.Value { formatted("date") } }
-impl Schema for std.time.Timestamp { fn schema(mut _types: Types) -> std.json.Value { formatted("date-time") } }
-impl Schema for Id { fn schema(mut types: Types) -> std.json.Value { Schema.schema<std.Uuid>(mut types) } }
+impl Schema for str {
+    fn schema(mut _types: Types) -> std.json.Value { typed("string") }
+}
+
+impl Schema for bool {
+    fn schema(mut _types: Types) -> std.json.Value { typed("boolean") }
+}
+
+impl Schema for u64 {
+    fn schema(mut _types: Types) -> std.json.Value {
+        json_object([("type", json_text("integer")), ("minimum", std.json.Value.from_u64(0))])
+    }
+}
+
+impl Schema for i64 {
+    fn schema(mut _types: Types) -> std.json.Value { typed("integer") }
+}
+
+impl Schema for f64 {
+    fn schema(mut _types: Types) -> std.json.Value { typed("number") }
+}
+
+impl Schema for std.Uuid {
+    fn schema(mut _types: Types) -> std.json.Value { formatted("uuid") }
+}
+
+impl Schema for std.time.Date {
+    fn schema(mut _types: Types) -> std.json.Value { formatted("date") }
+}
+
+impl Schema for std.time.Timestamp {
+    fn schema(mut _types: Types) -> std.json.Value { formatted("date-time") }
+}
+
+impl Schema for Id {
+    fn schema(mut types: Types) -> std.json.Value { Schema.schema<std.Uuid>(mut types) }
+}
 
 impl<T: Schema> Schema for Option<T> {
     fn schema(mut types: Types) -> std.json.Value { or_null(T.schema(mut types)) }
 }
 
 impl<T: Schema> Schema for Vec<T> {
-    fn schema(mut types: Types) -> std.json.Value { json_object([("type", json_text("array")), ("items", T.schema(mut types))]) }
+    fn schema(mut types: Types) -> std.json.Value {
+        json_object([("type", json_text("array")), ("items", T.schema(mut types))])
+    }
 }
 
 impl<T: Schema> Schema for Map<str, T> {
-    fn schema(mut types: Types) -> std.json.Value { json_object([("type", json_text("object")), ("additionalProperties", T.schema(mut types))]) }
+    fn schema(mut types: Types) -> std.json.Value {
+        json_object([("type", json_text("object")), ("additionalProperties", T.schema(mut types))])
+    }
 }
 
 priv fn or_null(schema: std.json.Value) -> std.json.Value {
@@ -120,27 +166,51 @@ priv fn or_null(schema: std.json.Value) -> std.json.Value {
     }
 }
 
-pub fn aorta.internal.schema_of<T: Schema>(mut types: Types) -> std.json.Value { T.schema(mut types) }
+pub fn aorta.internal.schema_of<T: Schema>(mut types: Types) -> std.json.Value {
+    T.schema(mut types)
+}
 
 /// Text that validation refuses when it's empty.
-pub fn aorta.internal.not_blank(schema: std.json.Value) -> std.json.Value { with_member(schema, "minLength", std.json.Value.from_u64(1)) }
+pub fn aorta.internal.not_blank(schema: std.json.Value) -> std.json.Value {
+    with_member(schema, "minLength", std.json.Value.from_u64(1))
+}
 
 pub fn aorta.internal.or_null(schema: std.json.Value) -> std.json.Value { or_null(schema) }
 
 /// Adds what's known about a refined type to the schema of its base.
 pub fn aorta.internal.rule_schema(base: std.json.Value, path: str, rule: str) -> std.json.Value {
-    let format: str = match path { "aorta.Email" => "email", "aorta.Password" => "password", "aorta.Url" => "uri", "aorta.Phone" => "phone", _ => "" }
+    let format: str = match path {
+        "aorta.Email" => "email"
+        "aorta.Password" => "password"
+        "aorta.Url" => "uri"
+        "aorta.Phone" => "phone"
+        _ => ""
+    }
+
     let out = base.clone()
     if path == "aorta.Password" { out = with_member(out, "minLength", std.json.Value.from_u64(6)) }
     if format != "" { return with_member(out, "format", json_text(format)) }
+
     for part in rule.split("&&") {
         let words = part.trim().split(" ")
         if words.len() != 3 { continue }
+
         // `self >= 1`, or `1 <= self` the other way round.
         let turned = words[0] != "self" && words[0] != "self.len()"
-        let (subject, sign, number): (str, str, str) = if turned { (words[2].clone(), mirrored(words[1]), words[0].clone()) } else { (words[0].clone(), words[1].clone(), words[2].clone()) }
+        let (subject, sign, number): (str, str, str) = if turned {
+            (words[2].clone(), mirrored(words[1]), words[0].clone())
+        } else {
+            (words[0].clone(), words[1].clone(), words[2].clone())
+        }
+
         let .Some(limit) = u64_of(number.replace("_", "")) else { continue }
-        let (least, most): (str, str) = match subject { "self" => ("minimum", "maximum"), "self.len()" => ("minLength", "maxLength"), _ => continue }
+
+        let (least, most): (str, str) = match subject {
+            "self" => ("minimum", "maximum")
+            "self.len()" => ("minLength", "maxLength")
+            _ => continue
+        }
+
         let (key, value): (str, u64) = match sign {
             ">=" => (least, limit)
             ">" => (least, limit + 1)
@@ -148,39 +218,77 @@ pub fn aorta.internal.rule_schema(base: std.json.Value, path: str, rule: str) ->
             "<" => if limit == 0 { continue } else { (most, limit - 1) }
             _ => continue
         }
+
         out = with_member(out, key, std.json.Value.from_u64(value))
     }
+
     out
 }
 
 /// The sign that says the same with its sides swapped, or empty.
-priv fn mirrored(sign: str) -> str { match sign { "<=" => ">=", "<" => ">", ">=" => "<=", ">" => "<", _ => "" } }
+priv fn mirrored(sign: str) -> str {
+    match sign {
+        "<=" => ">="
+        "<" => ">"
+        ">=" => "<="
+        ">" => "<"
+        _ => ""
+    }
+}
 
-/// Whether `name` hasn't been described yet. If so it's reserved, so that a type can contain itself.
+/// Whether `name` hasn't been described yet. If so it's reserved,
+/// so that a type can contain itself.
 pub fn aorta.internal.is_new(mut types: Types, name: str) -> bool {
     if types.found.any({ t => t.0 == name }) { return false }
+
     describe(mut types, name, .Null)
     true
 }
 
 /// Describes a struct. `docs` and `needed` go with `names`: the fields' comments, and whether
 /// each is always there.
-pub fn aorta.internal.object_schema(mut types: Types, name: str, names: Vec<str>, schemas: Vec<std.json.Value>, docs: Vec<str>, needed: Vec<bool>) {
+pub fn aorta.internal.object_schema(
+    mut types: Types,
+    name: str,
+    names: Vec<str>,
+    schemas: Vec<std.json.Value>,
+    docs: Vec<str>,
+    needed: Vec<bool>,
+) {
     let properties: Vec<(str, std.json.Value)> = []
     let required: Vec<std.json.Value> = []
+
     for i in 0..names.len() {
         let one = schemas[i].clone()
-        if docs[i] != "" { one = with_member(one, "description", json_text(docs[i].replace("\n", " "))) }
+        if docs[i] != "" {
+            one = with_member(one, "description", json_text(docs[i].replace("\n", " ")))
+        }
+
         properties.push((names[i].clone(), one))
         if needed[i] { required.push(json_text(names[i])) }
     }
-    let whole_schema = json_object([("type", json_text("object")), ("properties", json_object(properties)), ("required", json_list(required))])
+
+    let whole_schema = json_object([
+        ("type", json_text("object")),
+        ("properties", json_object(properties)),
+        ("required", json_list(required)),
+    ])
+
     describe(mut types, name, whole_schema)
 }
 
-pub fn aorta.internal.choice_schema(mut types: Types, name: str, names: Vec<str>) -> std.json.Value {
-    let choices = json_object([("type", json_text("string")), ("enum", json_list([json_text(n) for n in names]))])
+pub fn aorta.internal.choice_schema(
+    mut types: Types,
+    name: str,
+    names: Vec<str>,
+) -> std.json.Value {
+    let choices = json_object([
+        ("type", json_text("string")),
+        ("enum", json_list([json_text(n) for n in names])),
+    ])
+
     describe(mut types, name, choices)
+
     reference(name)
 }
 

@@ -15,7 +15,8 @@ pub struct Entity.Attrs {
     pub index_together: str = "",
     /// The column's name, if not like the field's.
     pub column: str = "",
-    /// The column's type in SQL, such as `"varchar(80)"`, if not the usual one for the field's type.
+    /// The column's type in SQL, such as `"varchar(80)"`, if not the usual one for the field's
+    /// type.
     pub sql_type: str = "",
     /// Marks the primary key, if it isn't the field `id`.
     pub pk: bool = false,
@@ -33,7 +34,8 @@ pub struct Entity.Attrs {
     pub here: str = "",
     /// On a [[Many]] or a [[One]]: the field of the other struct that holds this row's primary key.
     pub there: str = "",
-    /// On a [[Many]]: the field of the other struct to sort the rows by. Without it they sort by primary key.
+    /// On a [[Many]]: the field of the other struct to sort the rows by. Without it they sort by
+    /// primary key.
     pub order: str = "",
     /// Next to `here`: what happens to this row when the other one is deleted, such as `"CASCADE"`.
     pub on_delete: str = "",
@@ -49,43 +51,55 @@ pub struct Entity.Attrs {
 /// - `Post.table()` describes the table, for [[compare]].
 /// - `Post.find(id)` answers one row.
 /// - `Post.insert(Post.New { .. })` and `Post.insert_all(rows)` add rows and answer them whole. A
-///   `Post.New` has no field for a key of type `aorta.Id`, which is made here, or for columns marked
-///   `created` or `updated`. Leaving out a column with a `default` writes that.
+///   `Post.New` has no field for a key of type `aorta.Id`, which is made here, or for columns
+///   marked `created` or `updated`. Leaving out a column with a `default` writes that.
 /// - `Post.change(id)` and `Post.change_where(condition)` start a [[Change]].
-/// - `Post.delete(id)` answers whether there was such a row, and `Post.delete_where(condition)` how many.
+/// - `Post.delete(id)` answers whether there was such a row, and `Post.delete_where(condition)` how
+///   many.
 ///
 /// It also implements `sql.Row`, so `sql"..."` can answer entities.
 @deriver(
     derive_entity,
     attrs: Entity.Attrs,
     outputs: [
-        "default", "impl sql.Row for {T}", "struct {T}.Columns", "struct {T}.Relations", "fn {T}.c", "fn {T}.r", "fn {T}.query",
-        "struct {T}.New", "impl aorta.orm.Draft for {T}.New", "fn {T}.find", "fn {T}.insert", "fn {T}.insert_all",
+        "default", "impl sql.Row for {T}", "struct {T}.Columns", "struct {T}.Relations",
+        "fn {T}.c", "fn {T}.r", "fn {T}.query",
+        "struct {T}.New", "impl aorta.orm.Draft for {T}.New",
+        "fn {T}.find", "fn {T}.insert", "fn {T}.insert_all",
         "fn {T}.change", "fn {T}.change_where", "fn {T}.delete", "fn {T}.delete_where",
     ],
     uses: [
         Col, Col.new, Rel, Rel.new, Many, One, Query, Query.new, sql.Row, std.Vec, std.Option,
         aorta.orm.internal.cell, aorta.orm.internal.stored, aorta.orm.internal.no_value,
         aorta.orm.internal.count, aorta.orm.internal.wanted, aorta.orm.internal.nothing_wanted,
-        aorta.orm.internal.many_of, aorta.orm.internal.one_of, aorta.orm.internal.take_many, aorta.orm.internal.take_one,
+        aorta.orm.internal.many_of, aorta.orm.internal.one_of,
+        aorta.orm.internal.take_many, aorta.orm.internal.take_one,
         aorta.orm.internal.no_many, aorta.orm.internal.no_one,
-        TableColumn, aorta.orm.internal.table, aorta.orm.internal.table_column, aorta.orm.internal.link,
+        TableColumn, aorta.orm.internal.table,
+        aorta.orm.internal.table_column, aorta.orm.internal.link,
         Draft, Change, Condition, sql.Val, sql.Db, std.sys.Random, std.sys.Clock,
         aorta.orm.internal.given, aorta.orm.internal.given_or_default, aorta.orm.internal.no_option,
-        aorta.orm.internal.insert, aorta.orm.internal.insert_all, aorta.orm.internal.insert_as_is, aorta.orm.internal.insert_all_as_is,
-        aorta.orm.internal.find, aorta.orm.internal.change, aorta.orm.internal.change_where, aorta.orm.internal.delete, aorta.orm.internal.delete_where,
+        aorta.orm.internal.insert, aorta.orm.internal.insert_all,
+        aorta.orm.internal.insert_as_is, aorta.orm.internal.insert_all_as_is,
+        aorta.orm.internal.find, aorta.orm.internal.change, aorta.orm.internal.change_where,
+        aorta.orm.internal.delete, aorta.orm.internal.delete_where,
     ],
 )
 pub trait Entity {
     fn table() -> Table
     fn table_name() -> str
+
     /// The primary key's column.
     fn key_name() -> str
+
     fn column_names() -> Vec<str>
+
     /// The column that says when a row last changed, or empty.
     fn updated_name() -> str
+
     /// What `row` has in `column`.
     fn value_of(row: Self, column: str) -> sql.Val
+
     /// Finds the rows that `relation` connects to `rows`. Empty when there can't be any.
     fn wanted(rows: Vec<Self>, relation: str) -> sql.Query
     /// Puts what [[Entity.wanted]] found into `rows`.
@@ -106,7 +120,9 @@ pub fn aorta.orm.internal.no_many<T: Entity>() -> Many<T> { Many { rows: .None }
 pub fn aorta.orm.internal.no_one<T: Entity>() -> One<T> { One { row: .None } }
 
 /// For derived code.
-pub fn aorta.orm.internal.cell<T: Column>(r: sql.Record, map: [u32], slot: u64) -> T fails { sql.Error } {
+pub fn aorta.orm.internal.cell<T: Column>(r: sql.Record, map: [u32], slot: u64) -> T
+    fails { sql.Error }
+{
     if slot >= map.len() || map[slot].to_u64() >= r.vals.len() { fail sql.Error.Decode }
     T.loaded(r.vals[map[slot].to_u64()])?
 }
@@ -124,43 +140,87 @@ pub fn aorta.orm.internal.count<E: Entity>(rows: Vec<E>) -> u64 { rows.len() }
 pub fn aorta.orm.internal.nothing_wanted() -> sql.Query { sql.frag("") }
 
 /// For derived code: finds the rows of `R` whose `theirs` is the `mine` of one of `rows`.
-pub fn aorta.orm.internal.wanted<E: Entity, R: Entity>(rows: Vec<E>, mine: str, theirs: str, order: str) -> sql.Query {
+pub fn aorta.orm.internal.wanted<E: Entity, R: Entity>(
+    rows: Vec<E>,
+    mine: str,
+    theirs: str,
+    order: str,
+) -> sql.Query {
     let keys: Vec<sql.Val> = []
     let seen: Set<str> = Set.new()
     for r in rows {
         let key = E.value_of(r, mine)
         if !(key is .Null) && seen.insert(std.text.show(key)) { keys.push(key) }
     }
+
     if keys.is_empty() { return sql.frag("") }
+
     let sorted: Vec<sql.Query> = []
-    for c in [order.clone(), R.key_name()] { if c != "" { sorted.push(column_of(R.table_name(), c)) } }
+    for c in [order.clone(), R.key_name()] {
+        if c != "" { sorted.push(column_of(R.table_name(), c)) }
+    }
+
     sql"${select_from<R>()} WHERE ${among(column_of(R.table_name(), theirs), keys, true)} ${sql.order_by(sorted)}"
 }
 
 /// For derived code: for each of `rows`, those of `found` that belong to it.
-pub fn aorta.orm.internal.many_of<E: Entity, R: Entity + sql.Row>(rows: Vec<E>, mine: str, theirs: str, found: sql.Rows) -> Vec<Vec<R>> fails { sql.Error } {
+pub fn aorta.orm.internal.many_of<E: Entity, R: Entity + sql.Row>(
+    rows: Vec<E>,
+    mine: str,
+    theirs: str,
+    found: sql.Rows,
+) -> Vec<Vec<R>>
+    fails { sql.Error }
+{
     let out: Vec<Vec<R>> = []
     let places: Map<str, u64> = Map.new()
     for i in 0..rows.len() {
         out.push([])
         places.insert(std.text.show(E.value_of(rows[i], mine)), i)
     }
+
     for r in move read_rows<R>(found)? {
-        if places.lookup(std.text.show(Entity.value_of<R>(r, theirs))) is .Some(i) { out[i].push(move r) }
+        if places.lookup(std.text.show(Entity.value_of<R>(r, theirs))) is .Some(i) {
+            out[i].push(move r)
+        }
     }
+
     out
 }
 
 /// For derived code: for each of `rows`, the one of `found` that it's connected to.
-pub fn aorta.orm.internal.one_of<E: Entity, R: Entity + sql.Row + std.Clone>(rows: Vec<E>, mine: str, theirs: str, found: sql.Rows) -> Vec<Option<R>> fails { sql.Error } {
+pub fn aorta.orm.internal.one_of<E: Entity, R: Entity + sql.Row + std.Clone>(
+    rows: Vec<E>,
+    mine: str,
+    theirs: str,
+    found: sql.Rows,
+) -> Vec<Option<R>>
+    fails { sql.Error }
+{
     let others = read_rows<R>(found)?
     let places: Map<str, u64> = Map.new()
-    for i in 0..others.len() { places.insert(std.text.show(Entity.value_of<R>(others[i], theirs)), i) }
-    [places.lookup(std.text.show(E.value_of(r, mine))).map({ move i => others[i].clone() }) for r in rows]
+    for i in 0..others.len() {
+        places.insert(std.text.show(Entity.value_of<R>(others[i], theirs)), i)
+    }
+
+    [
+        places.lookup(std.text.show(E.value_of(r, mine))).map({ move i => others[i].clone() })
+        for r in rows
+    ]
 }
 
 /// For derived code.
-pub fn aorta.orm.internal.take_many<T: Entity + std.Storable>(mut groups: Vec<Vec<T>>, i: u64) -> Many<T> { Many { rows: .Some(std.mem.take(mut groups[i])) } }
+pub fn aorta.orm.internal.take_many<T: Entity + std.Storable>(
+    mut groups: Vec<Vec<T>>,
+    i: u64,
+) -> Many<T> {
+    Many { rows: .Some(std.mem.take(mut groups[i])) }
+}
 
 /// For derived code.
-pub fn aorta.orm.internal.take_one<T: Entity + std.Storable>(mut found: Vec<Option<T>>, i: u64) -> One<T> { One { row: .Some(found[i].take().map({ move row => Box.new(move row) })) } }
+pub fn aorta.orm.internal.take_one<T: Entity + std.Storable>(
+    mut found: Vec<Option<T>>,
+    i: u64,
+) -> One<T> {
+    One { row: .Some(found[i].take().map({ move row => Box.new(move row) })) }
+}

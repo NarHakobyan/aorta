@@ -18,18 +18,26 @@ pub struct Guards {
 /// Pairs the routes of the root controller's `contract` with its `access_rules`. Both list them
 /// in the order they're written, so a pair with different operations, or from different
 /// controllers, means the two don't belong together.
-pub fn Guards.new(contract: http.ApiContract, access_rules: AccessRules) -> Guards fails { GuardError } {
+pub fn Guards.new(contract: http.ApiContract, access_rules: AccessRules) -> Guards
+    fails { GuardError }
+{
     let rules: Map<str, Rule> = Map.new()
     for i in 0..contract.endpoints.len() {
         let endpoint = contract.endpoints[i]
         let route = route_key(endpoint.method, endpoint.path)
+
         let .Some(found) = access_rules.routes.get_view(i) else { fail GuardError { route } }
-        if found.operation != endpoint.operation || access_rules.controller != contract.name { fail GuardError { route } }
+        if found.operation != endpoint.operation || access_rules.controller != contract.name {
+            fail GuardError { route }
+        }
+
         rules.insert(route, found.rule.clone())
     }
+
     if access_rules.routes.get_view(contract.endpoints.len()) is .Some(extra) {
         fail GuardError { route: extra.operation.clone() }
     }
+
     Guards { rules, endpoints: contract.endpoints.clone() }
 }
 
@@ -49,8 +57,13 @@ priv enum Verdict { Allow, SignInFirst, Forbid }
 priv fn verdict(rule: Rule, user: Option<User>) -> Verdict {
     if rule is .Public { return .Allow }
     let .Some(someone) = user else { return .SignInFirst }
+
     match rule {
         .Public | .SignedIn => .Allow
-        .AnyRole { roles } => if roles.any({ role => someone.roles.contains(role) }) { .Allow } else { .Forbid }
+        .AnyRole { roles } => if roles.any({ role => someone.roles.contains(role) }) {
+            .Allow
+        } else {
+            .Forbid
+        }
     }
 }

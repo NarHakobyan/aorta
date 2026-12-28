@@ -18,6 +18,7 @@ pub service CurrentLanguage {
 pub service Refusals {
     /// Remembers why the request is refused, replacing any earlier reason.
     fn note(reason: Reason)
+
     /// The last reason noted.
     fn last() -> Option<Reason>
 }
@@ -28,14 +29,20 @@ pub struct Scope {
     priv language: Option<str>,
 }
 
-/// Everything of one request that handlers can ask for: `provide { aorta.RequestScope(call.scope()), .. }`.
-/// Provide it around that request, never around the whole app.
+/// Everything of one request that handlers can ask for:
+/// `provide { aorta.RequestScope(call.scope()), .. }`. Provide it around that request, never around
+/// the whole app.
 pub layer RequestScope(scope: Scope): CurrentUser, CurrentLanguage, Refusals {
-    let reason_slot: std.sync.Shared<std.sync.Mutex<Option<Reason>>> = std.sync.Shared.new_mutex<Option<Reason>>(.None)
+    let reason_slot: std.sync.Shared<std.sync.Mutex<Option<Reason>>> =
+        std.sync.Shared.new_mutex<Option<Reason>>(.None)
 
     fn user() -> Option<User> { scope.user.clone() }
     fn language() -> Option<str> { scope.language.clone() }
-    fn note(reason: Reason) { std.sync.Shared.with_mutex(reason_slot, { mut r => r = .Some(reason.clone()) }) }
+
+    fn note(reason: Reason) {
+        std.sync.Shared.with_mutex(reason_slot, { mut r => r = .Some(reason.clone()) })
+    }
+
     fn last() -> Option<Reason> { std.sync.Shared.with_mutex(reason_slot, { r => r.clone() }) }
 }
 
@@ -44,7 +51,9 @@ pub layer RequestScope(scope: Scope): CurrentUser, CurrentLanguage, Refusals {
 @derive(Copy, Eq, Show)
 pub struct Refused { pub status: u16 }
 
-impl http.Status for Refused { fn status(e: Refused) -> u16 { e.status } }
+impl http.Status for Refused {
+    fn status(e: Refused) -> u16 { e.status }
+}
 
 /// One thing wrong with one field of a request.
 @derive(std.Json, Eq, Show)
@@ -75,7 +84,11 @@ pub fn refuse(status: u16, code: str) -> Refused needs { Refusals } {
 /// Refuses the request with 422 because of one field, the way validation does. For rules that
 /// need more than the field itself, such as two fields that must match.
 pub fn refuse_field(field: str, code: str, message: str) -> Refused needs { Refusals } {
-    refuse_fields([FieldError { field: field.clone(), code: code.clone(), message: message.clone() }])
+    refuse_fields([FieldError {
+        field: field.clone(),
+        code: code.clone(),
+        message: message.clone(),
+    }])
 }
 
 priv fn refuse_fields(errors: Vec<FieldError>) -> Refused needs { Refusals } {
@@ -91,9 +104,18 @@ priv struct FieldProblems { title: str, status: u16, errors: Vec<FieldError> }
 
 priv fn explained(reason: Reason) -> http.Response {
     let title = http.reason(reason.status)
+
     match reason.code {
-        .Some(code) => http.Response.problem_json(reason.status, CodeProblem { title, status: reason.status, code: code.clone() })
-        .None => http.Response.problem_json(reason.status, FieldProblems { title, status: reason.status, errors: reason.errors.clone() })
+        .Some(code) => http.Response.problem_json(reason.status, CodeProblem {
+            title,
+            status: reason.status,
+            code: code.clone(),
+        })
+        .None => http.Response.problem_json(reason.status, FieldProblems {
+            title,
+            status: reason.status,
+            errors: reason.errors.clone(),
+        })
     }
 }
 
@@ -107,8 +129,10 @@ priv fn with_field_errors(move res: http.Response) -> http.Response {
     if res.status != 422 && res.status != 400 { return res }
     let .Text(text) = res.body else { return res }
     if !text.contains(aorta.internal.ERRORS_FIELD) { return res }
+
     let marked = std.json.decode<MarkedBody>(text) catch { std.json.Bad { .. } => return res }
     let query_start = "invalid query parameter '${aorta.internal.ERRORS_FIELD}"
+
     let json: str = if marked.field == aorta.internal.ERRORS_FIELD {
         marked.expected
     } else if marked.detail.starts_with(query_start) && marked.detail.ends_with("'") {
@@ -116,6 +140,7 @@ priv fn with_field_errors(move res: http.Response) -> http.Response {
     } else {
         return res
     }
+
     let errors = std.json.decode<Vec<FieldError>>(json) catch { std.json.Bad { .. } => return res }
     explained(Reason { status: 422, code: .None, errors })
 }
@@ -124,31 +149,46 @@ priv fn with_field_errors(move res: http.Response) -> http.Response {
 /// `Accept-Language`, whichever first names a supported one.
 priv fn language_of(options: Options, req: http.Request) -> Option<str> {
     if options.languages.is_empty() { return .None }
+
     let query = std.bytes.to_str(req.query()) ?? ""
-    let asked: Vec<str> = [req.header("X-Language-Code") ?? "", std.url.query_param(query, "lang") ?? "", req.header("X-Lang") ?? ""]
+    let asked: Vec<str> = [
+        req.header("X-Language-Code") ?? "",
+        std.url.query_param(query, "lang") ?? "",
+        req.header("X-Lang") ?? "",
+    ]
+
     for name in asked {
         if supported(options.languages, name) is .Some(found) { return .Some(found) }
     }
+
     let best: Option<str> = .None
     let best_weight: f64 = 0.0
     for offer in (req.header("Accept-Language") ?? "").split(",") {
         let parts = offer.split(";")
-        let weight: f64 = if parts.len() > 1 { std.num.parse_f64(parts[1].trim().replace("q=", "")) ?? 0.0 } else { 1.0 }
+        let weight: f64 = if parts.len() > 1 {
+            std.num.parse_f64(parts[1].trim().replace("q=", "")) ?? 0.0
+        } else {
+            1.0
+        }
+
         if weight > best_weight && supported(options.languages, parts[0].trim()) is .Some(found) {
             best = .Some(found)
             best_weight = weight
         }
     }
+
     best
 }
 
 /// Matches `en_US` with `en-us` too, and with plain `en`.
 priv fn supported(languages: Vec<str>, name: str) -> Option<str> {
     if name == "" { return .None }
+
     let wanted = std.text.ascii_lower_str(name.replace("-", "_"))
     for language in languages {
         let known = std.text.ascii_lower_str(language)
         if known == wanted || known.starts_with("${wanted}_") { return .Some(language.clone()) }
     }
+
     .None
 }

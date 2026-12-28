@@ -11,9 +11,13 @@ fn test_pool() -> sql.pg.Pool needs { std.sys.Env } fails { sql.Error, std.NotFo
 @derive(std.Json, Eq, Show)
 struct Noted { text: str }
 
-impl Event for Noted { fn event_name() -> str { "Noted" } }
+impl Event for Noted {
+    fn event_name() -> str { "Noted" }
+}
 
-fn no_lines() -> std.sync.Shared<std.sync.Mutex<Vec<str>>> { std.sync.Shared.new_mutex<Vec<str>>([]) }
+fn no_lines() -> std.sync.Shared<std.sync.Mutex<Vec<str>>> {
+    std.sync.Shared.new_mutex<Vec<str>>([])
+}
 
 /// What happened, in order.
 fn lines_of(move lines: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> Vec<str> {
@@ -37,7 +41,10 @@ layer WritesDown: EventHandlers needs { EventHandlers, Diary } {
 }
 
 fn text_of(e: Envelope) -> str {
-    let noted = std.json.decode<Noted>(e.body) catch { std.json.Bad { .. } => return "nothing readable" }
+    let noted = std.json.decode<Noted>(e.body) catch {
+        std.json.Bad { .. } => return "nothing readable"
+    }
+
     noted.text
 }
 
@@ -45,11 +52,13 @@ fn text_of(e: Envelope) -> str {
 fn logged(move buffer: log.Ring.Buffer) -> Vec<str> {
     defer buffer.close()
     let out: Vec<str> = []
+
     for r in buffer.snapshot() {
         let line = r.msg.clone()
         for f in r.fields { line = "$line ${said(f)}" }
         out.push(line)
     }
+
     out
 }
 

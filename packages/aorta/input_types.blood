@@ -1,5 +1,5 @@
-/// Common kinds of text, for fields of an [[Input]]. The rules read bytes in plain loops, because Blood only accepts a
-/// rule that it can show always ends.
+/// Common kinds of text, for fields of an [[Input]]. The rules read bytes in plain loops, because
+/// Blood only accepts a rule that it can show always ends.
 namespace aorta
 
 /// An email address.
@@ -27,11 +27,14 @@ pub fn is_email(text: str) -> bool {
             ats += 1
         }
     }
+
     if ats != 1 || at == 0 || at > 64 || text.len() > 254 { return false }
+
     let after_dot = true
     let mailbox_end = at
     for i in 0..mailbox_end {
         let b = text.byte(i)
+
         if b == '.' {
             if after_dot { return false }
             after_dot = true
@@ -40,35 +43,48 @@ pub fn is_email(text: str) -> bool {
             after_dot = false
         }
     }
+
     !after_dot && is_domain(text, at + 1, text.len())
 }
 
 pub fn is_password(text: str) -> bool {
     for i in 0..text.len() {
         let b = text.byte(i)
-        let mark = b == '!' || b == '#' || b == '$' || b == '%' || b == '&' || b == '*' || b == '@' || b == '^'
+        let mark = b == '!' || b == '#' || b == '$' || b == '%'
+            || b == '&' || b == '*' || b == '@' || b == '^'
+
         if !std.text.is_ascii_alnum(b) && !mark { return false }
     }
+
     true
 }
 
 /// Whether `text` is `+` and 8 to 15 digits, the first not zero. It doesn't check that the country
 /// or the number exists.
 pub fn is_phone(text: str) -> bool {
-    if text.len() < 9 || text.len() > 16 || text.byte(0) != '+' || text.byte(1) == '0' { return false }
-    for i in 1..text.len() { if !std.text.is_ascii_digit(text.byte(i)) { return false } }
+    if text.len() < 9 || text.len() > 16 || text.byte(0) != '+' || text.byte(1) == '0' {
+        return false
+    }
+
+    for i in 1..text.len() {
+        if !std.text.is_ascii_digit(text.byte(i)) { return false }
+    }
+
     true
 }
 
 pub fn is_url(text: str) -> bool {
     let start = skip(text, skip(text, 0, "https://"), "http://")
     if start == 0 || has_space(text) { return false }
+
     let end = text.len()
     for i in start..text.len() {
         let b = text.byte(i)
         if end == text.len() && (b == '/' || b == '?' || b == '#' || b == ':') { end = i }
     }
+
     let local_end = skip(text, start, "localhost")
+
     (local_end > start && local_end == end) || is_domain(text, start, end)
 }
 
@@ -78,6 +94,7 @@ pub fn is_page_on(text: str, site: str) -> bool {
     let start = skip(text, skip(text, 0, "https://"), "www.")
     let end = skip(text, start, site)
     if end == start || has_space(text) { return false }
+
     end == text.len() || text.byte(end) == '/' || text.byte(end) == '?'
 }
 
@@ -92,31 +109,42 @@ priv fn is_domain(text: str, start: u64, end: u64) -> bool {
     let length: u64 = 0
     let letters: u64 = 0
     let after_dash = false
+
     for i in start..end {
         let b = text.byte(i)
+
         if b == '.' {
             if length == 0 || length > 63 || after_dash { return false }
+
             parts += 1
             length = 0
             letters = 0
         } else {
             if b == '-' && length == 0 { return false }
             if b != '-' && !std.text.is_ascii_alnum(b) { return false }
+
             length += 1
             if std.text.is_ascii_alpha(b) { letters += 1 }
         }
+
         after_dash = b == '-'
     }
+
     parts >= 2 && length >= 2 && length <= 63 && letters > 0 && !after_dash
 }
 
 priv fn has_space(text: str) -> bool {
-    for i in 0..text.len() { if text.byte(i) <= ' ' { return true } }
+    for i in 0..text.len() {
+        if text.byte(i) <= ' ' { return true }
+    }
+
     false
 }
 
 /// The characters RFC 5322 allows in an unquoted mailbox name, besides the dot.
 priv fn is_mailbox_byte(b: u8) -> bool {
-    std.text.is_ascii_alnum(b) || b == '!' || b == '#' || b == '$' || b == '%' || b == '&' || b == '\'' || b == '*' || b == '+' || b == '-'
-        || b == '/' || b == '=' || b == '?' || b == '^' || b == '_' || b == '`' || b == '{' || b == '|' || b == '}' || b == '~'
+    std.text.is_ascii_alnum(b)
+        || b == '!' || b == '#' || b == '$' || b == '%' || b == '&' || b == '\'' || b == '*'
+        || b == '+' || b == '-' || b == '/' || b == '=' || b == '?' || b == '^' || b == '_'
+        || b == '`' || b == '{' || b == '|' || b == '}' || b == '~'
 }

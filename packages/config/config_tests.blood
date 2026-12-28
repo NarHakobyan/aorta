@@ -7,13 +7,23 @@ struct Settings {
     pub rate_limit_window: Seconds = Seconds { count: 60 },
 }
 
-priv fn env(pairs: [(str, str)]) -> std.sys.EnvMap { std.sys.EnvMap.from(pairs) ?? std.sys.EnvMap.empty() }
+priv fn env(pairs: [(str, str)]) -> std.sys.EnvMap {
+    std.sys.EnvMap.from(pairs) ?? std.sys.EnvMap.empty()
+}
 
 test "an environment variable wins over .env, which wins over the TOML file" {
     provide { std.sys.MemFs, std.sys.Env.Fixed(env([("DB_HOST", "from-env")])) } {
-        std.sys.write_text("app.toml", "db_host = \"from-toml\"\ndb_port = 1\nrate_limit_window = \"1m\"\n")?
+        std.sys.write_text(
+            "app.toml",
+            "db_host = \"from-toml\"\ndb_port = 1\nrate_limit_window = \"1m\"\n",
+        )?
         std.sys.write_text(".env", "DB_HOST=from-dotenv\nDB_PORT=2\n")?
-        assert load<Settings>("app.toml")? == Settings { db_host: "from-env", db_port: 2, rate_limit_window: Seconds { count: 60 } }
+
+        assert load<Settings>("app.toml")? == Settings {
+            db_host: "from-env",
+            db_port: 2,
+            rate_limit_window: Seconds { count: 60 },
+        }
     }
 }
 
@@ -24,8 +34,15 @@ test "both files are optional" {
 }
 
 test "every bad setting is reported at once, by name and without its value" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(env([("DB_PORT", "hunter2"), ("RATE_LIMIT_WINDOW", "soon")])) } {
-        let problem: str = try { let _ = load<Settings>("app.toml")?; "" } catch { e => "$e" }
+    provide {
+        std.sys.MemFs,
+        std.sys.Env.Fixed(env([("DB_PORT", "hunter2"), ("RATE_LIMIT_WINDOW", "soon")])),
+    } {
+        let problem: str = try {
+            let _ = load<Settings>("app.toml")?
+            ""
+        } catch { e => "$e" }
+
         assert problem.contains("db_host")
         assert problem.contains("db_port")
         assert problem.contains("rate_limit_window")
@@ -36,5 +53,8 @@ test "every bad setting is reported at once, by name and without its value" {
 test "a length of time takes a unit" {
     let cases: Vec<(str, u64)> = [("90", 90), ("45s", 45), ("5m", 300), ("2h", 7200), ("1d", 86400)]
     for (text, count) in cases { assert Seconds.parse(text) == .Some(Seconds { count }) }
-    for text in ["", "m", "5w", "-1s", "99999999999999999999d"] { assert Seconds.parse(text) is .None }
+
+    for text in ["", "m", "5w", "-1s", "99999999999999999999d"] {
+        assert Seconds.parse(text) is .None
+    }
 }

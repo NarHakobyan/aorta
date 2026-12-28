@@ -5,7 +5,10 @@ priv fn bytes(text: str) -> Vec<u8> { std.bytes.of_str(text) }
 // The frames are from the NATS client protocol documentation.
 
 test "frames are read one by one, however they arrive" {
-    let stream = bytes("INFO {\"server_id\":\"x\"}\r\nPING\r\nMSG FOO.BAR 9 11\r\nHello World\r\nMSG FOO.BAR 9 GREETING.34 11\r\nHello World\r\n+OK\r\n-ERR 'Unknown Protocol Operation'\r\n")
+    let stream = bytes(
+        "INFO {\"server_id\":\"x\"}\r\nPING\r\nMSG FOO.BAR 9 11\r\nHello World\r\nMSG FOO.BAR 9 GREETING.34 11\r\nHello World\r\n+OK\r\n-ERR 'Unknown Protocol Operation'\r\n",
+    )
+
     let at: u64 = 0
     assert next_frame(stream, mut at)? is .Some(.Other)
     assert next_frame(stream, mut at)? is .Some(.Ping)
@@ -13,6 +16,7 @@ test "frames are read one by one, however they arrive" {
     assert next_frame(stream, mut at)? == .Some(.Message { payload: "Hello World" })
     assert next_frame(stream, mut at)? is .Some(.Other)
     assert next_frame(stream, mut at)? == .Some(.Error { said: "'Unknown Protocol Operation'" })
+
     assert next_frame(stream, mut at)? is .None
     assert at == stream.len()
 }
@@ -28,13 +32,23 @@ test "half a frame waits for the rest" {
 
 test "a server that knows nobody is listening says so" {
     let at: u64 = 0
-    assert next_frame(bytes("HMSG _INBOX.1 1 16 16\r\nNATS/1.0 503\r\n\r\n\r\n"), mut at)? is .Some(.NobodyListens)
+    assert next_frame(bytes("HMSG _INBOX.1 1 16 16\r\nNATS/1.0 503\r\n\r\n\r\n"), mut at)?
+        is .Some(.NobodyListens)
+
     let headed: u64 = 0
-    assert next_frame(bytes("HMSG a 1 22 27\r\nNATS/1.0\r\nBar: Baz\r\n\r\nhello\r\n"), mut headed)? == .Some(.Message { payload: "hello" })
+    assert next_frame(bytes("HMSG a 1 22 27\r\nNATS/1.0\r\nBar: Baz\r\n\r\nhello\r\n"), mut headed)?
+        == .Some(.Message { payload: "hello" })
 }
 
 test "nonsense from a server is an error, not a crash" {
-    for text in ["MSG\r\n", "MSG a 1 x\r\n", "MSG a 1 99999999999999999999\r\n", "HMSG a 1 9 3\r\nabc\r\n", "MSG a 1 1\r\nabc\r\n", "MSG a 1 99999999999\r\n"] {
+    for text in [
+        "MSG\r\n",
+        "MSG a 1 x\r\n",
+        "MSG a 1 99999999999999999999\r\n",
+        "HMSG a 1 9 3\r\nabc\r\n",
+        "MSG a 1 1\r\nabc\r\n",
+        "MSG a 1 99999999999\r\n",
+    ] {
         let at: u64 = 0
         assert (try next_frame(bytes(text), mut at)).is_err()
     }
@@ -42,5 +56,7 @@ test "nonsense from a server is an error, not a crash" {
 
 test "a subject can't smuggle in another command" {
     for good in ["search-service-health", "orders.created", "a.b_c.1"] { assert is_subject(good) }
-    for bad in ["", "a b", "a\r\nPUB x 0", "a\tb", ".a", "a.", "a..b", "a.*", ">"] { assert !is_subject(bad) }
+    for bad in ["", "a b", "a\r\nPUB x 0", "a\tb", ".a", "a.", "a..b", "a.*", ">"] {
+        assert !is_subject(bad)
+    }
 }
