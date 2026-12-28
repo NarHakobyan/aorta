@@ -8,4 +8,6 @@ struct Thing {
     name: str,
 }
 
-fn wrong(id: aorta.Id) -> aorta.orm.Change<Thing> { Thing.change(id).set(Thing.c().name, 5) }
+fn wrong(id: aorta.Id) -> aorta.orm.Change<Thing, aorta.orm.NoVersion> {
+    Thing.change(id).set(Thing.c().name, 5)
+}

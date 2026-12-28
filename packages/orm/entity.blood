@@ -30,6 +30,8 @@ pub struct Entity.Attrs {
     pub created: bool = false,
     /// The database writes the time when the row was made, and every update writes it again.
     pub updated: bool = false,
+    /// A row version: 1 in a new row, and one more after every change. [[Change.expect]] compares it.
+    pub version: bool = false,
     /// On a [[One]]: the field of this struct that holds the other row's primary key.
     pub here: str = "",
     /// On a [[Many]] or a [[One]]: the field of the other struct that holds this row's primary key.
@@ -56,7 +58,7 @@ pub struct Entity.Attrs {
 /// - `Post.find(id)` answers one row.
 /// - `Post.insert(Post.New { .. })` and `Post.insert_all(rows)` add rows and answer them whole. A
 ///   `Post.New` has no field for a key of type `aorta.Id`, which is made here, or for columns
-///   marked `created` or `updated`. Leaving out a column with a `default` writes that.
+///   marked `created`, `updated` or `version`. Leaving out a column with a `default` writes that.
 /// - `Post.upsert(Post.New { .. })` starts an [[Upsert]].
 /// - `Post.change(id)` and `Post.change_where(condition)` start a [[Change]].
 /// - `Post.delete(id)` answers whether there was such a row, and `Post.delete_where(condition)` how
@@ -89,7 +91,7 @@ pub struct Entity.Attrs {
         aorta.orm.internal.no_many, aorta.orm.internal.no_one,
         TableColumn, aorta.orm.internal.table,
         aorta.orm.internal.table_column, aorta.orm.internal.link,
-        Draft, Change, Upsert, Condition, sql.Val, sql.Db, std.sys.Random, std.sys.Clock,
+        Draft, Change, NoVersion, Upsert, Condition, sql.Val, sql.Db, std.sys.Random, std.sys.Clock,
         aorta.orm.internal.given, aorta.orm.internal.given_or_default, aorta.orm.internal.no_option,
         aorta.orm.internal.insert, aorta.orm.internal.insert_all,
         aorta.orm.internal.insert_as_is, aorta.orm.internal.insert_all_as_is,
@@ -112,6 +114,9 @@ pub trait Entity {
 
     /// The column that says when a row last changed, or empty.
     fn updated_name() -> str
+
+    /// The column with the row version, or empty.
+    fn version_name() -> str
 
     /// What `row` has in `column`.
     fn value_of(row: Self, column: str) -> sql.Val

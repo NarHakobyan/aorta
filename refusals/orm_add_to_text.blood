@@ -5,4 +5,6 @@ namespace program
 @aorta.orm.Entity(table: "notes")
 struct Note { id: aorta.Id, title: str }
 
-fn longer(id: aorta.Id) -> aorta.orm.Change<Note> { Note.change(id).add(Note.c().title, "!") }
+fn longer(id: aorta.Id) -> aorta.orm.Change<Note, aorta.orm.NoVersion> {
+    Note.change(id).add(Note.c().title, "!")
+}

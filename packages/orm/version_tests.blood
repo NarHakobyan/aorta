@@ -1,0 +1,125 @@
+namespace aorta.orm
+
+@derive(Entity)
+@Entity(table: "pages")
+struct Page {
+    id: aorta.Id,
+    @Entity(unique: true)
+    path: str,
+    title: str,
+    @Entity(version: true)
+    version: i64,
+}
+
+const PAGES: str =
+    "CREATE TABLE pages (id uuid PRIMARY KEY, path text NOT NULL UNIQUE, title text NOT NULL, version bigint NOT NULL DEFAULT 1)"
+
+test "every change raises the row version" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(PAGES)?
+
+            let c = Page.c()
+            let page = Page.insert(Page.New { path: "/", title: "Home" })?
+            assert page.version == 1
+
+            let .Some(second) = Page.change(page.id).set(c.title, "Start").row()? else {
+                fail std.NotFound {}
+            }
+            assert second.version == 2
+
+            assert Page.change_where(c.title.eq("Start")).set(c.title, "Home").run()? == 1
+
+            let again = Page.New { path: "/", title: "Welcome" }
+            let fourth = Page.upsert(again).on(c.path).overwrite(c.title).row()?
+            assert fourth.id == page.id && fourth.title == "Welcome" && fourth.version == 4
+
+            let other = Page.New { path: "/about", title: "About" }
+            assert Page.upsert(other).on(c.path).overwrite(c.title).row()?.version == 1
+        }
+    }
+}
+
+/// Gives the page at `id` another title if it still has `version`. Answers its version then, 0 if
+/// there's no such page, or -1 if someone changed it.
+priv fn retitle(id: aorta.Id, version: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    try {
+        match Page.change(id).set(Page.c().title, "New").expect(version).row()? {
+            .Some(page) => page.version
+            .None => 0
+        }
+    } catch {
+        Stale {} => -1
+        _ => ?
+    }
+}
+
+test "a change can expect the version that was read" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(PAGES)?
+            let page = Page.insert(Page.New { path: "/", title: "Home" })?
+
+            assert retitle(page.id, 1)? == 2
+            assert retitle(page.id, 1)? == -1
+            assert retitle(page.id, 2)? == 3
+            assert retitle(id_of(99), 1)? == 0
+
+            let c = Page.c()
+            let _ = Page.insert(Page.New { path: "/a", title: "A" })?
+
+            // Of several rows, those with another version stay as they are.
+            let by_path = c.path.like("/%")
+            let reached = Page.change_where(by_path).set(c.title, "B").expect(1).run() catch {
+                Stale {} => fail std.NotFound {}
+                e => fail e
+            }
+            assert reached == 1
+            assert Page.query().filter(c.title.eq("B")).count()? == 1
+
+            let stale = try {
+                let _ = Page.change_where(by_path).set(c.title, "C").expect(7).run()?
+                false
+            } catch {
+                Stale {} => true
+                _ => ?
+            }
+            assert stale
+        }
+    }
+}
+
+test "a change that expects a version still needs a condition and something to write" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(PAGES)?
+            let _ = Page.insert(Page.New { path: "/", title: "Home" })?
+
+            let refused = try {
+                let _ = Page.change_where(all_of([])).set(Page.c().title, "C").expect(1).run()?
+                false
+            } catch {
+                sql.Error.Usage => true
+                Stale {} => false
+                _ => ?
+            }
+            assert refused
+        }
+    }
+}
+
+test "an entity says which column is its row version" {
+    let version = Page.table().columns[3]
+    assert version.name == "version" && version.default == "1" && !version.nullable
+    assert Entity.version_name<Page>() == "version"
+    assert Entity.version_name<Post>() == ""
+}

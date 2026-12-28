@@ -166,6 +166,12 @@ priv fn marks_of<E: Entity>(named: Vec<str>) -> Vec<sql.Query> {
     let out: Vec<sql.Query> = []
     let updated = Entity.updated_name<E>()
     if updated != "" && !named.contains(updated) { out.push(sql"${sql.ident(updated)} = now()") }
+
+    let version = Entity.version_name<E>()
+    if version != "" && !named.contains(version) {
+        out.push(sql"${sql.ident(version)} = ${column_of(Entity.table_name<E>(), version)} + 1")
+    }
+
     out
 }
 
@@ -205,9 +211,22 @@ priv fn only_where(condition: sql.Query) -> sql.Query fails { sql.Error } {
     sql.where_clause(condition)
 }
 
-/// New values for some columns of some rows of `E`. Nothing happens before [[Change.run]] or
-/// [[Change.row]].
-pub struct Change<E> {
+/// Stands for the version of an entity that has none, so that nothing can be expected of it.
+pub struct NoVersion { priv nothing: () }
+
+/// What a row version can be.
+pub trait VersionNumber {}
+
+impl VersionNumber for i32 {}
+impl VersionNumber for i64 {}
+
+/// Someone changed the row since the expected version of it was read.
+@derive(Copy, Eq, Show)
+pub struct Stale {}
+
+/// New values for some columns of some rows of `E`, whose row version is a `V`. Nothing happens
+/// before [[Change.run]] or [[Change.row]].
+pub struct Change<E, V> {
     priv condition: sql.Query,
     priv names: Vec<str>,
     /// What each of the columns becomes, as SQL.
@@ -215,25 +234,25 @@ pub struct Change<E> {
 }
 
 /// For derived code: `Post.change(id)`.
-pub fn aorta.orm.internal.change<E: Entity, K: Column>(key: K) -> Change<E> {
+pub fn aorta.orm.internal.change<E: Entity, K: Column, V>(key: K) -> Change<E, V> {
     change_of(with_key_of<E, K>(key))
 }
 
 /// For derived code: `Post.change_where(condition)`.
-pub fn aorta.orm.internal.change_where<E: Entity>(condition: Condition<E>) -> Change<E> {
+pub fn aorta.orm.internal.change_where<E: Entity, V>(condition: Condition<E>) -> Change<E, V> {
     change_of(condition)
 }
 
-priv fn change_of<E: Entity>(condition: Condition<E>) -> Change<E> {
+priv fn change_of<E: Entity, V>(condition: Condition<E>) -> Change<E, V> {
     Change { condition: condition.made.clone(), names: [], values: [] }
 }
 
 /// Writes `value` to `column`, which may be `.None` if the column allows `NULL`.
-pub fn Change.set<E: Entity, T, F: Column>(
-    move c: Change<E>,
+pub fn Change.set<E: Entity, V, T, F: Column>(
+    move c: Change<E, V>,
     column: Col<E, T, F>,
     value: F,
-) -> Change<E> {
+) -> Change<E, V> {
     c.names.push(column.name.clone())
     c.values.push(sql"${F.stored(value)}")
     c
@@ -251,11 +270,11 @@ impl Number for f64 {}
 /// Adds `by`, which can be negative, to what `column` has when the change is made. Nothing gets
 /// lost when others add to it at the same time, unlike when the sum is worked out here. A `NULL`
 /// stays one.
-pub fn Change.add<E: Entity, T: Column + Number, F>(
-    move c: Change<E>,
+pub fn Change.add<E: Entity, V, T: Column + Number, F>(
+    move c: Change<E, V>,
     column: Col<E, T, F>,
     by: T,
-) -> Change<E> {
+) -> Change<E, V> {
     c.names.push(column.name.clone())
     c.values.push(sql"${column_of(E.table_name(), column.name)} + ${Column.stored<T>(by)}")
     c
@@ -263,23 +282,75 @@ pub fn Change.add<E: Entity, T: Column + Number, F>(
 
 /// Makes the change, and answers how many rows it reached. Fails with `Usage` when there's nothing
 /// to write, or when the condition says nothing.
-pub fn Change.run<E: Entity>(c: Change<E>) -> i64 needs { sql.Db } fails { sql.Error } {
+pub fn Change.run<E: Entity, V>(c: Change<E, V>) -> i64 needs { sql.Db } fails { sql.Error } {
     changing(c)?.exec()?
 }
 
 /// Makes the change, and answers the changed row, or `.None` when there was no such row. For a
 /// change that can only reach one: it fails with `Decode` if there were more, after changing them.
-pub fn Change.row<E: Entity + sql.Row>(c: Change<E>) -> Option<E>
+pub fn Change.row<E: Entity + sql.Row, V>(c: Change<E, V>) -> Option<E>
     needs { sql.Db }
     fails { sql.Error }
 {
-    sql"${changing<E>(c)?} RETURNING ${columns_of<E>()}".returning_opt<E>()?
+    sql"${changing(c)?} RETURNING ${columns_of<E>()}".returning_opt<E>()?
 }
 
-priv fn changing<E: Entity>(c: Change<E>) -> sql.Query fails { sql.Error } {
+priv fn changing<E: Entity, V>(c: Change<E, V>) -> sql.Query fails { sql.Error } {
     let sets = [sql"${sql.ident(c.names[i])} = ${c.values[i]}" for i in 0..c.names.len()]
     sets.append_move(marks_of<E>(c.names))
     if sets.is_empty() { fail sql.Error.Usage }
 
     sql"UPDATE ${sql.ident(Entity.table_name<E>())} ${sql.set_all(sets)} ${only_where(c.condition)?}"
+}
+
+/// A [[Change]] of a row that has to have an expected version still.
+pub struct ExpectedChange<E, V> { priv change: Change<E, V>, priv expected: sql.Val }
+
+/// Makes the change only if the row still has the version that it had when it was read:
+/// `Post.change(id).set(..).expect(post.version).row()?`. Otherwise running it fails with [[Stale]].
+/// Goes last, and only works for an entity with a `version` column.
+pub fn Change.expect<E: Entity, V: VersionNumber + Column>(
+    move c: Change<E, V>,
+    version: V,
+) -> ExpectedChange<E, V> {
+    ExpectedChange { change: move c, expected: Column.stored<V>(version) }
+}
+
+/// Like [[Change.run]].
+pub fn ExpectedChange.run<E: Entity, V>(c: ExpectedChange<E, V>) -> i64
+    needs { sql.Db }
+    fails { sql.Error, Stale }
+{
+    let reached = c.narrowed()?.run()?
+    if reached == 0 { fail_if_there(c.change)? }
+    reached
+}
+
+/// Like [[Change.row]], so it answers `.None` when there's no such row at all.
+pub fn ExpectedChange.row<E: Entity + sql.Row, V>(c: ExpectedChange<E, V>) -> Option<E>
+    needs { sql.Db }
+    fails { sql.Error, Stale }
+{
+    let row = c.narrowed()?.row()?
+    if row is .None { fail_if_there(c.change)? }
+    row
+}
+
+/// The change, only for rows with the expected version.
+priv fn ExpectedChange.narrowed<E: Entity, V>(c: ExpectedChange<E, V>) -> Change<E, V>
+    fails { sql.Error }
+{
+    let _ = only_where(c.change.condition)?
+    let version = column_of(Entity.table_name<E>(), Entity.version_name<E>())
+
+    Change {
+        condition: sql.and_all([c.change.condition.clone(), sql"$version = ${c.expected}"]),
+        names: c.change.names.clone(),
+        values: c.change.values.clone(),
+    }
+}
+
+/// Fails if there are rows that `c` could have reached.
+priv fn fail_if_there<E: Entity, V>(c: Change<E, V>) needs { sql.Db } fails { sql.Error, Stale } {
+    if Query.new<E>().filter(Condition { made: c.condition.clone() }).exists()? { fail Stale {} }
 }

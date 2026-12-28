@@ -1,0 +1,11 @@
+// expect: a row version is an `i32` or an `i64`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note {
+    id: aorta.Id,
+    title: str,
+    @aorta.orm.Entity(version: true)
+    version: str,
+}

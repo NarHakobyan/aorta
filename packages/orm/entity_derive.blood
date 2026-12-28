@@ -73,6 +73,9 @@ priv struct Plan {
     makes_key: bool,
     /// The column that every update writes, or empty.
     updated: str,
+    /// The column with the row version, or empty, and what it holds.
+    version: str,
+    version_ty: Option<std.meta.Ty>,
     columns: Vec<PlannedColumn>,
     relations: Vec<PlannedRelation>,
 }
@@ -346,6 +349,11 @@ priv fn is_a(s: std.meta.Schema, ty: std.meta.Ty, path: str) -> bool {
     s.types[ty.id] is .Named { def, .. } && std.meta.def_info(s, def).path == path
 }
 
+/// Whether `ty` is an `i32` or an `i64`.
+priv fn is_integer(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    s.types[ty.id] is .Scalar { kind: .I32 } || s.types[ty.id] is .Scalar { kind: .I64 }
+}
+
 priv fn given_by(s: std.meta.Schema, f: std.meta.Field, key: str) -> Given
     fails { std.meta.Refused }
 {
@@ -368,6 +376,13 @@ priv fn given_by(s: std.meta.Schema, f: std.meta.Field, key: str) -> Given
         if !is_a(s, f.ty, "std.time.Timestamp") {
             fail refused(f.name, "`created` and `updated` are for a `std.time.Timestamp`")
         }
+
+        return .Never
+    }
+
+    if std.meta.attr_bool(f.attrs, "version")? {
+        if has_default { fail refused(f.name, "a `version` column already has a default") }
+        if !is_integer(s, f.ty) { fail refused(f.name, "a row version is an `i32` or an `i64`") }
 
         return .Never
     }
@@ -408,6 +423,8 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
     let indexes = rules_of(s, "index_together", fields, info.name)?
 
     let updated: str = ""
+    let version: str = ""
+    let version_ty: Option<std.meta.Ty> = .None
     let columns: Vec<PlannedColumn> = []
     let relations: Vec<PlannedRelation> = []
     for f in fields {
@@ -464,7 +481,21 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
 
         let timed = std.meta.attr_bool(f.attrs, "created")?
             || std.meta.attr_bool(f.attrs, "updated")?
-        let default = if timed { "now()" } else { std.meta.attr_str(f.attrs, "default", "")? }
+        let versioned = std.meta.attr_bool(f.attrs, "version")?
+        if versioned {
+            if version != "" { fail refused(f.name, "only one column can be the row version") }
+            if f.name == key.name { fail refused(f.name, "a primary key never changes") }
+            version = name.clone()
+            version_ty = .Some(f.ty)
+        }
+
+        let default = if timed {
+            "now()"
+        } else if versioned {
+            "1"
+        } else {
+            std.meta.attr_str(f.attrs, "default", "")?
+        }
 
         columns.push(PlannedColumn {
             field: f.name.clone(),
@@ -478,7 +509,7 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
         })
     }
 
-    let makes_key = given_by(s, key, key.name)? == .Never
+    let makes_key = is_a(s, key.ty, "aorta.Id") && given_by(s, key, key.name)? == .Never
 
     Plan {
         table,
@@ -489,6 +520,8 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
         key_type: key.ty,
         makes_key,
         updated,
+        version,
+        version_ty,
         columns,
         relations,
     }
@@ -536,6 +569,7 @@ pub fn derive_entity(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                 body("column_names", quote { [..$(columns.names)] }),
                 body("column_for", columns.column_for),
                 body("updated_name", quote { $(plan.updated) }),
+                body("version_name", quote { $(plan.version) }),
                 body("value_of", columns.value_of),
                 body("keys_of", relations.keys_of),
                 body("wanted", relations.wanted),
@@ -608,7 +642,9 @@ priv fn write_items(
     let number = std.meta.push_ty(mut b, .Scalar { kind: .I64 })
     let truth = std.meta.push_ty(mut b, .Bool)
     let condition = generic_ty(mut b, std.meta.declared_use(s, "aorta.orm.Condition")?, [me])
-    let change_ty = generic_ty(mut b, std.meta.declared_use(s, "aorta.orm.Change")?, [me])
+    let version =
+        plan.version_ty ?? std.meta.named_ty(mut b, std.meta.declared_use(s, "aorta.orm.NoVersion")?)
+    let change_ty = generic_ty(mut b, std.meta.declared_use(s, "aorta.orm.Change")?, [me, version])
 
     let db: Vec<std.meta.Ty> = [std.meta.named_ty(mut b, std.meta.declared_use(s, "sql.Db")?)]
     let for_insert = db.clone()
@@ -662,10 +698,10 @@ priv fn write_items(
             $find::<$me, $key>($first)?
         }),
         db_fn(short, "change", "key", key, change_ty, [], quote {
-            $change::<$me, $key>($first)
+            $change::<$me, $key, $version>($first)
         }),
         db_fn(short, "change_where", "condition", condition, change_ty, [], quote {
-            $change_where::<$me>($first)
+            $change_where::<$me, $version>($first)
         }),
         db_fn(short, "delete", "key", key, truth, db, quote {
             $delete::<$me, $key>($first)?

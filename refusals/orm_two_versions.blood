@@ -1,0 +1,13 @@
+// expect: only one column can be the row version
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note {
+    id: aorta.Id,
+    title: str,
+    @aorta.orm.Entity(version: true)
+    version: i64,
+    @aorta.orm.Entity(version: true)
+    revision: i32,
+}

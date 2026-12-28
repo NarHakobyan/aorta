@@ -331,6 +331,25 @@ let post = Post.upsert(Post.New { title: "Hello", user_id, subtitle: .Some("Worl
 
 `on` names the columns of one `unique` rule or the key, and `overwrite` what to write to a row that's there already. Its other columns stay as they are. A column that's overwritten but left out of the new row gets its default.
 
+#### Changes that can't get lost
+
+Two people can open the same post, and the one who saves last overwrites the other. A row version finds out:
+
+```blood
+// In Post:
+@aorta.orm.Entity(version: true)
+pub version: i64,
+```
+
+```blood
+let saved = Post.change(id).set(Post.c().title, title).expect(input.version).row()? catch {
+    aorta.orm.Stale {} => fail aorta.refuse(409, "error.postChanged")
+    _ => ?
+}
+```
+
+A new row has version 1, and every change and upsert raises it. `expect` goes last. It fails with `Stale` if the row has another version by now, and answers `.None` if the row is gone. A change without `expect` doesn't check anything, and handwritten SQL doesn't raise the version.
+
 ### Migrations
 
 `aorta.orm.compare` finds out how a database differs from the entities, and writes the migration for it:
@@ -367,6 +386,7 @@ Compare in a test too, so that nobody forgets a migration. [blood-server](https:
 | `setLock` | `lock` |
 | `stream` | `batches` |
 | `repository.upsert(entity, ["slug"])` | `upsert(row).on(slug)`, with an `overwrite` for each column to write |
+| `@VersionColumn` | `version: true`, and `expect` to compare it |
 | `increment`, `decrement` | `change(id).add(column, by)` |
 | `repository.save(entity)` | `insert`, or `change` with the columns to write |
 | `TypeOrmModule.forRoot` | `provide { sql.pg.Pooled(pool) }` |

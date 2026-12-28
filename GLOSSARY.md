@@ -80,6 +80,10 @@ _Avoid_: Projection, partial entity, view
 An entity whose rows link the rows of two others, so that each side can have several of the other.
 _Avoid_: Pivot, junction table, join table
 
+**Row Version**:
+A number that goes up each time a row changes, to notice changes made in between.
+_Avoid_: Version (migrations have one too), revision, optimistic lock
+
 **Migration**:
 One numbered change to a database's tables, and how to undo it.
 _Avoid_: Revision, schema change

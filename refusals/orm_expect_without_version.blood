@@ -1,0 +1,14 @@
+// expect: expected `aorta.orm.NoVersion`, found
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note {
+    id: aorta.Id,
+    title: str,
+}
+
+fn rename(id: aorta.Id) -> bool needs { sql.Db } {
+    let changed: Option<i64> = try Note.change(id).set(Note.c().title, "New").expect(1).run()
+    changed is .Some(_)
+}
