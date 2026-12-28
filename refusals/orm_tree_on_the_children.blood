@@ -1,0 +1,11 @@
+// expect: `tree` goes on the `One<Folder>` that leads to a row's parent
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "folders")
+struct Folder {
+    id: aorta.Id,
+    parent_id: Option<aorta.Id>,
+    @aorta.orm.Entity(there: "parent_id", tree: true)
+    folders: aorta.orm.Many<Folder>,
+}

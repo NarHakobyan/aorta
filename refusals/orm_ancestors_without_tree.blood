@@ -1,0 +1,15 @@
+// expect: expected `aorta.orm.NotATree`, found `aorta.Id`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "folders")
+struct Folder {
+    id: aorta.Id,
+    parent_id: Option<aorta.Id>,
+    @aorta.orm.Entity(here: "parent_id")
+    parent: aorta.orm.One<Folder>,
+    @aorta.orm.Entity(there: "parent_id")
+    folders: aorta.orm.Many<Folder>,
+}
+
+fn above(id: aorta.Id) -> Vec<Folder> needs { sql.Db } fails { sql.Error } { Folder.ancestors(id)? }

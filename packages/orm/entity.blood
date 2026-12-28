@@ -53,6 +53,10 @@ pub struct Entity.Attrs {
     /// On a [[Many]]: the field of the other struct to sort the rows by. Without it they sort by
     /// primary key.
     pub order: str = "",
+    /// Next to `here`, on the [[One]] that leads to a row's parent: makes the rows a tree, with
+    /// `Folder.ancestors(id)`, `Folder.descendants(id)` and `Folder.tree(id)`. The struct needs a
+    /// [[Many]] with `there` for the rows below, too.
+    pub tree: bool = false,
     /// Next to `here`: what happens to this row when the other one is deleted, such as `"CASCADE"`.
     pub on_delete: str = "",
     /// Next to `here`: what happens to this row when the other one's primary key changes.
@@ -76,6 +80,9 @@ pub struct Entity.Attrs {
 ///   many.
 /// - `Post.soft_delete` and `Post.restore`, each with a `_where` too, do the same with a `deleted`
 ///   column.
+/// - `Folder.ancestors(id)` answers the rows above one of a `tree`, its parent first,
+///   `Folder.descendants(id)` those below it, nearest first, and `Folder.tree(id)` the row itself
+///   with everything below it loaded.
 ///
 /// It also implements `sql.Row`, so `sql"..."` can answer entities.
 @deriver(
@@ -88,6 +95,7 @@ pub struct Entity.Attrs {
         "fn {T}.find", "fn {T}.insert", "fn {T}.insert_all", "fn {T}.upsert",
         "fn {T}.change", "fn {T}.change_where", "fn {T}.delete", "fn {T}.delete_where",
         "fn {T}.soft_delete", "fn {T}.soft_delete_where", "fn {T}.restore", "fn {T}.restore_where",
+        "fn {T}.ancestors", "fn {T}.descendants", "fn {T}.tree",
     ],
     uses: [
         Col, Col.new, Rel, Rel.new, Rel.through, Many, One, Query, Query.new, sql.Row, std.Vec,
@@ -116,6 +124,9 @@ pub struct Entity.Attrs {
         aorta.orm.internal.soft_delete, aorta.orm.internal.soft_delete_where,
         aorta.orm.internal.restore, aorta.orm.internal.restore_where,
         aorta.orm.internal.never, aorta.orm.internal.never_any,
+        NotATree, aorta.orm.internal.ancestors, aorta.orm.internal.descendants,
+        aorta.orm.internal.tree, aorta.orm.internal.children,
+        aorta.orm.internal.no_rows, aorta.orm.internal.no_row,
     ],
 )
 pub trait Entity {
@@ -148,6 +159,9 @@ pub trait Entity {
 
     /// Finds the rows that the last relation of `path` connects to `keys`.
     fn wanted(path: Vec<str>, at: u64, keys: Vec<sql.Val>, which: Which) -> sql.Query
+
+    /// Puts `children` below `row`, if the entity is a tree.
+    fn adopt(mut row: Self, move children: Vec<Self>)
 
     /// Puts what [[Entity.wanted]] found where `path` ends.
     fn attach(mut rows: Vec<Self>, path: Vec<str>, at: u64, found: sql.Rows) fails { sql.Error }

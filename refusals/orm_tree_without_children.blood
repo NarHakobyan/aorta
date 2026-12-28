@@ -1,0 +1,11 @@
+// expect: a tree needs a `Many<Folder>` with `there: "parent_id"`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "folders")
+struct Folder {
+    id: aorta.Id,
+    parent_id: Option<aorta.Id>,
+    @aorta.orm.Entity(here: "parent_id", tree: true)
+    parent: aorta.orm.One<Folder>,
+}

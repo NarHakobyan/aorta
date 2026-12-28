@@ -221,6 +221,12 @@ pub fn aorta.orm.internal.never() -> bool { false }
 /// For derived code: like [[aorta.orm.internal.never]], for several rows.
 pub fn aorta.orm.internal.never_any() -> i64 { 0 }
 
+/// For derived code: like [[aorta.orm.internal.never]], for a row.
+pub fn aorta.orm.internal.no_row<E>() -> Option<E> { .None }
+
+/// For derived code: like [[aorta.orm.internal.never]], for rows.
+pub fn aorta.orm.internal.no_rows<E>() -> Vec<E> { [] }
+
 /// For derived code: `Post.soft_delete(id)`.
 pub fn aorta.orm.internal.soft_delete<E: Entity>(key: Vec<sql.Val>) -> bool
     needs { sql.Db }

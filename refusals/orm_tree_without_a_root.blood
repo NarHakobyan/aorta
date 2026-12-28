@@ -1,0 +1,13 @@
+// expect: `parent_id` has to be an `Option`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "folders")
+struct Folder {
+    id: aorta.Id,
+    parent_id: aorta.Id,
+    @aorta.orm.Entity(here: "parent_id", tree: true)
+    parent: aorta.orm.One<Folder>,
+    @aorta.orm.Entity(there: "parent_id")
+    folders: aorta.orm.Many<Folder>,
+}

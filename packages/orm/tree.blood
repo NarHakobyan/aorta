@@ -1,0 +1,105 @@
+/// Entities whose rows can belong to other rows of the same entity.
+namespace aorta.orm
+
+/// Stands for the key of an entity that isn't a tree.
+pub struct NotATree { priv nothing: () }
+
+/// Which way to go from a row.
+@derive(Copy, Eq)
+priv enum Way { Up, Down }
+
+/// For derived code: `Folder.ancestors(id)`, where `parent` is the column with the parent's key.
+pub fn aorta.orm.internal.ancestors<E: Entity + sql.Row>(key: Vec<sql.Val>, parent: str) -> Vec<E>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    walked<E>(.Up, key, parent, "", 1)?
+}
+
+/// For derived code: `Folder.descendants(id)`. Rows with the same parent sort by `order`.
+pub fn aorta.orm.internal.descendants<E: Entity + sql.Row>(
+    key: Vec<sql.Val>,
+    parent: str,
+    order: str,
+) -> Vec<E>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    walked<E>(.Down, key, parent, order, 1)?
+}
+
+/// For derived code: `Folder.tree(id)`.
+pub fn aorta.orm.internal.tree<E: Entity + sql.Row>(
+    key: Vec<sql.Val>,
+    parent: str,
+    order: str,
+) -> Option<E>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    grown(move walked<E>(.Down, key, parent, order, 0)?, parent)
+}
+
+/// For derived code: loaded rows for the field that holds a row's children.
+pub fn aorta.orm.internal.children<T: Entity>(move rows: Vec<T>) -> Many<T> {
+    Many { rows: .Some(move rows) }
+}
+
+/// The rows on the `way` from the one with `key`, nearest first. That one counts as 0 steps, and
+/// `least` says how many it has to be.
+///
+/// A soft-deleted row ends the way. So does one that was there before, because nothing keeps rows
+/// from belonging to each other in a circle.
+priv fn walked<E: Entity + sql.Row>(
+    way: Way,
+    key: Vec<sql.Val>,
+    parent: str,
+    order: str,
+    least: i64,
+) -> Vec<E>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    let table = Entity.table_name<E>()
+    let from = sql.ident(table)
+    let id = column_of(table, Entity.key_names<E>()[0])
+    let up = column_of(table, parent)
+    let kept = kept_in<E>(table)
+
+    let start = sql.where_all([with_key_of<E>(key).made, kept.clone()])
+    let next = match way { .Up => sql"$id = aorta_way.up", .Down => sql"$up = aorta_way.id" }
+    let new = sql.where_all([sql"NOT $id = ANY(aorta_way.seen)", kept])
+
+    let steps =
+        sql"SELECT $id, $up, 0::bigint, ARRAY[$id] FROM $from $start UNION ALL SELECT $id, $up, aorta_way.steps + 1, aorta_way.seen || $id FROM $from JOIN aorta_way ON $next $new"
+    let sorted: Vec<sql.Query> = [sql"aorta_way.steps"]
+    sorted.append_move(sorted_by<E>([], order))
+
+    sql"WITH RECURSIVE aorta_way (id, up, steps, seen) AS ($steps) SELECT ${columns_of<E>()} FROM $from JOIN aorta_way ON aorta_way.id = $id WHERE aorta_way.steps >= $least ${sql.order_by(sorted)}"
+        .query_as<E>()?
+}
+
+/// The first of `rows` with all others below it. They come nearest first, so a row's children are
+/// always after it.
+priv fn grown<E: Entity>(move rows: Vec<E>, parent: str) -> Option<E> {
+    let key = Entity.key_names<E>()[0].clone()
+    let waiting: Map<str, Vec<E>> = Map.new()
+
+    loop {
+        let row = pop_last(mut rows) ?? return .None
+
+        let children = waiting.remove(std.text.show(Entity.value_of<E>(row, key))) ?? []
+        // They were found from the last to the first.
+        children.reverse()
+        Entity.adopt<E>(mut row, move children)
+
+        if rows.is_empty() { return .Some(move row) }
+
+        let above = std.text.show(Entity.value_of<E>(row, parent))
+        let siblings = waiting.remove(above) ?? []
+        siblings.push(move row)
+        waiting.insert(move above, move siblings)
+    }
+}
+
+priv fn pop_last<T>(mut rows: Vec<T>) -> Option<T> { (try rows.pop()).ok() }

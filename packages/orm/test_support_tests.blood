@@ -108,7 +108,7 @@ struct Folder {
     id: aorta.Id,
     name: str,
     parent_id: Option<aorta.Id>,
-    @Entity(here: "parent_id")
+    @Entity(here: "parent_id", tree: true)
     parent: One<Folder>,
     @Entity(there: "parent_id", order: "name")
     folders: Many<Folder>,

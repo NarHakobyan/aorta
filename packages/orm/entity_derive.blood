@@ -7,8 +7,8 @@ priv const ON_STRUCT: [str; 4] = ["table", "was", "unique_together", "index_toge
 priv const ACTIONS: [str; 5] = ["CASCADE", "RESTRICT", "SET NULL", "SET DEFAULT", "NO ACTION"]
 
 /// The attributes that go only on a relation.
-priv const ON_RELATION: [str; 6] =
-    ["here", "there", "through", "order", "on_delete", "on_update"]
+priv const ON_RELATION: [str; 7] =
+    ["here", "there", "through", "order", "tree", "on_delete", "on_update"]
 
 /// What a field of an embedded struct can say.
 priv const ON_EMBEDDED: [str; 6] = ["column", "was", "sql_type", "default", "unique", "index"]
@@ -69,6 +69,10 @@ priv struct PlannedRelation {
 /// The way over a join entity, and its columns that have what each side does.
 priv struct PlannedJoin { entity: std.meta.Ty, from: str, to: str }
 
+/// How the rows of a tree belong to each other: the column with the parent's key, the field with
+/// the children, and the column that sorts those, or empty.
+priv struct PlannedTree { parent: str, children: str, order: str }
+
 priv struct PlannedKey { field: str, column: str, ty: std.meta.Ty }
 
 priv struct Plan {
@@ -90,6 +94,7 @@ priv struct Plan {
     version_ty: Option<std.meta.Ty>,
     columns: Vec<PlannedColumn>,
     relations: Vec<PlannedRelation>,
+    tree: Option<PlannedTree>,
 }
 
 priv fn refused(field: str, reason: str) -> std.meta.Refused {
@@ -677,7 +682,61 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
         version_ty,
         columns,
         relations,
+        tree: planned_tree(s, fields, info.name)?,
     }
+}
+
+priv fn planned_tree(
+    s: std.meta.Schema,
+    fields: Vec<std.meta.Field>,
+    own_name: str,
+) -> Option<PlannedTree>
+    fails { std.meta.Refused }
+{
+    let marked = [f.clone() for f in fields if std.meta.attr_bool(f.attrs, "tree")?]
+    if marked.is_empty() { return .None }
+    if marked.len() > 1 { fail refused(marked[1].name, "$own_name can only be one tree") }
+
+    let up = marked[0].clone()
+    let here = std.meta.attr_str(up.attrs, "here", "")?
+    let leads_up = relation_of(s, up) is .Some((other, false)) && is_target(s, other)
+    if here == "" || !leads_up {
+        fail refused(
+            up.name,
+            "`tree` goes on the `One<$own_name>` that leads to a row's parent, next to `here`",
+        )
+    }
+
+    let parent = named_field(s, fields, own_name, here, up.name)?
+    if std.meta.instance_item(s, parent.ty, "std.Option") is .None {
+        fail refused(up.name, "`$here` has to be an `Option`, because the first row has no parent")
+    }
+
+    for f in fields {
+        let leads_down = relation_of(s, f) is .Some((other, true)) && is_target(s, other)
+        if !leads_down || std.meta.attr_str(f.attrs, "there", "")? != here { continue }
+
+        let order = std.meta.attr_str(f.attrs, "order", "")?
+        return .Some(PlannedTree {
+            parent: column_name(parent)?,
+            children: f.name.clone(),
+            order: if order == "" {
+                ""
+            } else {
+                column_name(named_field(s, fields, own_name, order, f.name)?)?
+            },
+        })
+    }
+
+    fail refused(
+        up.name,
+        "a tree needs a `Many<$own_name>` with `there: \"$here\"` for the rows below",
+    )
+}
+
+/// Whether `ty` is the struct that the deriver is for.
+priv fn is_target(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    std.meta.is_self(s, ty) || (s.types[ty.id] is .Named { def, .. } && def.id == s.target.id)
 }
 
 /// Deriver behind [[Entity]].
@@ -727,6 +786,7 @@ pub fn derive_entity(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                 body("value_of", columns.value_of),
                 body("keys_of", relations.keys_of),
                 body("wanted", relations.wanted),
+                body("adopt", adopt_expr(s, mut b, me, plan)?),
                 body("attach", relations.attach),
             ],
         },
@@ -926,7 +986,68 @@ priv fn write_items(
         }
     }
 
+    tree_items(s, mut b, me, short, plan, key, key_values, mut items)?
+
     items
+}
+
+/// The functions of a tree, which nobody can call for another entity.
+priv fn tree_items(
+    s: std.meta.Schema,
+    mut b: std.meta.Builder,
+    me: std.meta.Ty,
+    short: str,
+    plan: Plan,
+    key: std.meta.Ty,
+    key_values: Vec<std.meta.Expr>,
+    mut items: Vec<std.meta.Item>,
+) fails { std.meta.Refused } {
+    let row = generic_ty(mut b, std.meta.declared_use(s, "std.Option")?, [me])
+    let rows = generic_ty(mut b, std.meta.declared_use(s, "std.Vec")?, [me])
+    let ancestors = std.meta.declared_use(s, "aorta.orm.internal.ancestors")?
+    let descendants = std.meta.declared_use(s, "aorta.orm.internal.descendants")?
+    let tree = std.meta.declared_use(s, "aorta.orm.internal.tree")?
+    let no_row = std.meta.declared_use(s, "aorta.orm.internal.no_row")?
+    let no_rows = std.meta.declared_use(s, "aorta.orm.internal.no_rows")?
+
+    let .Some(t) = plan.tree else {
+        let nothing = std.meta.named_ty(mut b, std.meta.declared_use(s, "aorta.orm.NotATree")?)
+        items.push(db_fn(short, "ancestors", "key", nothing, rows, [], quote { $no_rows::<$me>() }))
+        items.push(db_fn(short, "descendants", "key", nothing, rows, [], quote {
+            $no_rows::<$me>()
+        }))
+        items.push(db_fn(short, "tree", "key", nothing, row, [], quote { $no_row::<$me>() }))
+
+        return
+    }
+
+    let db: Vec<std.meta.Ty> = [std.meta.named_ty(mut b, std.meta.declared_use(s, "sql.Db")?)]
+    items.push(db_fn(short, "ancestors", "key", key, rows, db, quote {
+        $ancestors::<$me>([..$key_values], $(t.parent))?
+    }))
+    items.push(db_fn(short, "descendants", "key", key, rows, db, quote {
+        $descendants::<$me>([..$key_values], $(t.parent), $(t.order))?
+    }))
+    items.push(db_fn(short, "tree", "key", key, row, db, quote {
+        $tree::<$me>([..$key_values], $(t.parent), $(t.order))?
+    }))
+}
+
+priv fn adopt_expr(
+    s: std.meta.Schema,
+    mut b: std.meta.Builder,
+    me: std.meta.Ty,
+    plan: Plan,
+) -> std.meta.Expr
+    fails { std.meta.Refused }
+{
+    let .Some(t) = plan.tree else { return std.meta.unit(mut b) }
+
+    let children = std.meta.declared_use(s, "aorta.orm.internal.children")?
+    let row = std.meta.param(mut b, 0)
+    let rows = std.meta.param(mut b, 1)
+
+    quote { $row.$(t.children) = $children::<$me>(move $rows) }
 }
 
 /// `def<args..>`.

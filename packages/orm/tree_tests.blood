@@ -1,0 +1,127 @@
+namespace aorta.orm
+
+/// Adds a folder below `parent`, and answers its id.
+priv fn folder(name: str, parent: Option<aorta.Id>) -> aorta.Id
+    needs { sql.Db, std.sys.Random, std.sys.Clock }
+    fails { sql.Error, std.os.Errno }
+{
+    Folder.insert(Folder.New { name: name.clone(), parent_id: parent })?.id
+}
+
+priv fn names(folders: Vec<Folder>) -> Vec<str> { [f.name.clone() for f in folders] }
+
+/// The names in `f` and below, such as `root(b, c(d))`.
+priv fn drawn(f: Folder) -> str {
+    let .Some(rows) = f.folders.rows else { return "${f.name}?" }
+    if rows.is_empty() { return f.name.clone() }
+    "${f.name}(${std.text.join([drawn(r) for r in rows], ", ")})"
+}
+
+test "a tree answers what is above and below a row" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+
+            let root = folder("root", .None)?
+            let zoo = folder("zoo", .Some(root))?
+            let art = folder("art", .Some(root))?
+            let old = folder("old", .Some(art))?
+            let new = folder("new", .Some(art))?
+            let cat = folder("cat", .Some(zoo))?
+            let deep = folder("deep", .Some(old))?
+            let other = folder("other", .None)?
+
+            assert names(Folder.ancestors(deep)?) == ["old", "art", "root"]
+            assert Folder.ancestors(root)?.is_empty()
+
+            assert names(Folder.descendants(root)?) == ["art", "zoo", "cat", "new", "old", "deep"]
+            assert names(Folder.descendants(art)?) == ["new", "old", "deep"]
+            assert Folder.descendants(new)?.is_empty()
+
+            let .Some(whole) = Folder.tree(root)? else { fail std.NotFound {} }
+            assert drawn(whole) == "root(art(new, old(deep)), zoo(cat))"
+            assert whole.parent.row is .None
+
+            let .Some(part) = Folder.tree(art)? else { fail std.NotFound {} }
+            assert drawn(part) == "art(new, old(deep))"
+            let .Some(leaf) = Folder.tree(other)? else { fail std.NotFound {} }
+            assert drawn(leaf) == "other"
+
+            assert Folder.tree(id_of(99))? is .None
+            assert Folder.ancestors(id_of(99))?.is_empty()
+            assert Folder.descendants(id_of(99))?.is_empty()
+
+            // Moving a row takes everything below it along.
+            assert Folder.change(art).set(Folder.c().parent_id, .Some(cat)).run()? == 1
+            assert names(Folder.ancestors(deep)?) == ["old", "art", "cat", "zoo", "root"]
+        }
+    }
+}
+
+test "rows that belong to each other in a circle don't go on forever" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+
+            let a = folder("a", .None)?
+            let b = folder("b", .Some(a))?
+            let c = folder("c", .Some(b))?
+            assert Folder.change(a).set(Folder.c().parent_id, .Some(c)).run()? == 1
+
+            assert names(Folder.ancestors(a)?) == ["c", "b"]
+            assert names(Folder.descendants(a)?) == ["b", "c"]
+
+            let .Some(tree) = Folder.tree(b)? else { fail std.NotFound {} }
+            assert drawn(tree) == "b(c(a))"
+        }
+    }
+}
+
+@derive(Entity)
+@Entity(table: "comments")
+struct Comment {
+    @Entity(identity: true)
+    id: i64,
+    text: str,
+    @Entity(index: true)
+    reply_to: Option<i64>,
+    @Entity(deleted: true)
+    deleted_at: Option<std.time.Timestamp>,
+    @Entity(here: "reply_to", tree: true)
+    parent: One<Comment>,
+    @Entity(there: "reply_to")
+    replies: Many<Comment>,
+}
+
+test "a soft-deleted row takes what is below it out of the tree" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let _ = migrate([next([], [Comment.table()], "first")?])?
+
+            let _ = Comment.insert(Comment.New { text: "one" })?
+            let _ = Comment.insert_all([
+                Comment.New { text: "two", reply_to: .Some(1) },
+                Comment.New { text: "three", reply_to: .Some(2) },
+                Comment.New { text: "four", reply_to: .Some(1) },
+            ])?
+
+            assert [c.text.clone() for c in Comment.descendants(1)?] == ["two", "four", "three"]
+            assert Comment.soft_delete(2)?
+            assert [c.text.clone() for c in Comment.descendants(1)?] == ["four"]
+            assert Comment.ancestors(3)?.is_empty()
+            assert Comment.tree(2)? is .None
+
+            let .Some(all) = Comment.tree(1)? else { fail std.NotFound {} }
+            assert [c.text.clone() for c in all.replies.rows ?? []] == ["four"]
+        }
+    }
+}

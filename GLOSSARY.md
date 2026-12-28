@@ -92,6 +92,10 @@ _Avoid_: Version (migrations have one too), revision, optimistic lock
 Marking a row as deleted, so that queries leave it out, instead of removing it.
 _Avoid_: Archive, trash, deactivate
 
+**Tree**:
+An entity whose rows can each belong to another row of the same entity.
+_Avoid_: Hierarchy, nested set, closure table
+
 **Migration**:
 One numbered change to a database's tables, and how to undo it.
 _Avoid_: Revision, schema change

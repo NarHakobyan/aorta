@@ -330,6 +330,33 @@ pub tags: aorta.orm.Many<Tag>,
 
 `Post.r().tags` works like any other relation, also with `has` and `with_query`. To add or remove a tag, insert or delete a `PostTag`.
 
+#### Trees
+
+Rows that belong to other rows of the same entity are a tree:
+
+```blood
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "folders")
+pub struct Folder {
+    pub id: aorta.Id,
+    pub name: str,
+    @aorta.orm.Entity(index: true)
+    pub parent_id: Option<aorta.Id>,
+    @aorta.orm.Entity(here: "parent_id", tree: true)
+    pub parent: aorta.orm.One<Folder>,
+    @aorta.orm.Entity(there: "parent_id", order: "name")
+    pub folders: aorta.orm.Many<Folder>,
+}
+```
+
+| Call | Answers |
+|---|---|
+| `Folder.ancestors(id)` | The rows above it, its parent first |
+| `Folder.descendants(id)` | The rows below it, nearest first |
+| `Folder.tree(id)` | The row itself, with everything below it in `folders` |
+
+Each is one recursive query. To move a row with everything below it, change its `parent_id`. A soft-deleted row takes what's below it out of the tree.
+
 ### Writes
 
 ```blood
@@ -423,6 +450,7 @@ Compare in a test too, so that nobody forgets a migration. [blood-server](https:
 |---|---|
 | `@ManyToOne` and `@JoinColumn`, or the `@OneToOne` that has it | A `One` with `here` |
 | `@Column(() => Address)` | `embedded: true` |
+| `@Tree`, `@TreeParent`, `@TreeChildren` | `tree: true`, which only needs the parent's id |
 | `@PrimaryGeneratedColumn("uuid")` | `id: aorta.Id` |
 | `@PrimaryGeneratedColumn()` | `identity: true` on an `i32` or an `i64` |
 | Several `@PrimaryColumn`s | `pk: true` on each of the fields |
