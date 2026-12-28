@@ -98,8 +98,8 @@ pub fn compare(entities: Vec<Table>, migrations: Vec<Migration>) -> Comparison
         }
     }
 
-    let up = changes(ours, wanted, renames, false)
-    let down = changes(wanted, ours, renames.reversed(), true)
+    let up = changes(ours, wanted, renames, undescribed_in(there, ours), false)
+    let down = changes(wanted, ours, renames.reversed(), [], true)
 
     let next: i64 = 1
     for m in migrations {
@@ -137,6 +137,16 @@ priv fn keep_described(mut t: Table, e: Table, renames: Renames, mut left_alone:
     t.uniques.retain({ r => !overlap(r.columns, foreign) })
     t.indexes.retain({ r => !overlap(r.columns, foreign) })
     t.links.retain({ l => !overlap(l.columns, foreign) })
+}
+
+/// The tables of the database with only the columns that no entity describes.
+priv fn undescribed_in(there: Vec<Table>, ours: Vec<Table>) -> Vec<Table> {
+    let out = there.clone()
+    for t in mut out {
+        if named(ours, t.name) is .Some(o) { t.columns.retain({ c => o.column(c.name) is .None }) }
+    }
+
+    out
 }
 
 /// Whether `a` and `b` have a name in common.
@@ -200,6 +210,7 @@ priv fn as_the_database_says(entities: Vec<Table>) -> Vec<Table>
                 [],
                 entities,
                 Renames { tables: [], columns: [] },
+                [],
                 false,
             ).statements {
                 let _ = sql.unsafe_raw(statement).exec() catch {
@@ -318,12 +329,20 @@ priv fn Written.retype(
 /// The statements that turn the tables `from` into `to`.
 ///
 /// Rules go first and come last, so that what they're about can change in between. Everything is
-/// created before it's used, and dropped after. With `undoing`, a required column whose values are
-/// gone still comes back.
-priv fn changes(from: Vec<Table>, to: Vec<Table>, renames: Renames, undoing: bool) -> Written {
+/// created before it's used, and dropped after. Columns that are `undescribed` stay, which can keep
+/// a type from being dropped. With `undoing`, a required column whose values are gone still comes
+/// back.
+priv fn changes(
+    from: Vec<Table>,
+    to: Vec<Table>,
+    renames: Renames,
+    undescribed: Vec<Table>,
+    undoing: bool,
+) -> Written {
     let w = Written { statements: [], warnings: [] }
     let have = renamed(from, renames, mut w)
-    rename_enums(mut have, to, mut w)
+    let kept = undescribed.clone()
+    rename_enums(mut have, to, mut kept, mut w)
     drop_rules(have, to, mut w)
 
     for t in have {
@@ -395,10 +414,15 @@ priv fn changes(from: Vec<Table>, to: Vec<Table>, renames: Renames, undoing: boo
     }
 
     for (name, _) in types_there {
-        if !types_wanted.any({ o => o.0 == name }) { w.statements.push("DROP TYPE $name") }
+        if types_wanted.any({ o => o.0 == name }) { continue }
+        w.statements.push("DROP TYPE $name")
+        warn_of_users(name, kept, mut w)
     }
 
-    for e in remade { w.statements.push("DROP TYPE ${e.old}") }
+    for e in remade {
+        w.statements.push("DROP TYPE ${e.old}")
+        warn_of_users(e.name, kept, mut w)
+    }
 
     add_rules(have, to, mut w)
 
@@ -480,7 +504,12 @@ priv fn enums_of(tables: Vec<Table>) -> Vec<(str, Vec<str>)> {
 }
 
 /// A type is named after its column, so it's renamed along with it.
-priv fn rename_enums(mut have: Vec<Table>, to: Vec<Table>, mut w: Written) {
+priv fn rename_enums(
+    mut have: Vec<Table>,
+    to: Vec<Table>,
+    mut kept: Vec<Table>,
+    mut w: Written,
+) {
     let wanted = enums_of(to)
 
     for n in to {
@@ -499,14 +528,34 @@ priv fn rename_enums(mut have: Vec<Table>, to: Vec<Table>, mut w: Written) {
 
             w.statements.push("ALTER TYPE $old RENAME TO ${c.sql_type}")
 
-            for other in mut have {
-                for o in mut other.columns {
-                    if o.sql_type == old {
-                        o.sql_type = c.sql_type.clone()
-                        o.default = o.default.replace("::$old", "::${c.sql_type}")
-                    }
-                }
+            rename_type(mut have, old, c.sql_type)
+            rename_type(mut kept, old, c.sql_type)
+        }
+    }
+}
+
+priv fn rename_type(mut tables: Vec<Table>, old: str, new: str) {
+    for t in mut tables {
+        for c in mut t.columns {
+            if c.sql_type == old {
+                c.sql_type = new.clone()
+                c.default = c.default.replace("::$old", "::$new")
             }
+
+            if c.sql_type == "${old}[]" { c.sql_type = "${new}[]" }
+        }
+    }
+}
+
+/// Warns of columns in `kept` that keep the enum type `name` from being dropped.
+priv fn warn_of_users(name: str, kept: Vec<Table>, mut w: Written) {
+    for t in kept {
+        for c in t.columns {
+            if c.sql_type != name && c.sql_type != "${name}[]" { continue }
+
+            w.warnings.push(
+                "This fails, because ${t.name}.${c.name} still uses the type $name, and no entity describes it.",
+            )
         }
     }
 }

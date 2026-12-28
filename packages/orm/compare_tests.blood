@@ -599,6 +599,68 @@ test "what can fail or lose something is said" {
     }
 }
 
+/// What `compare` warns of about enum types that something without an entity uses too.
+priv fn enum_warnings(first: Migration, wanted: Vec<Table>) -> Vec<str>
+    needs { sql.Db }
+    fails { sql.Error, CompareError }
+{
+    let found = compare(wanted, [first.clone()])?
+    [w.clone() for w in found.warnings if w.contains("no entity describes")]
+}
+
+test "an enum type that something without an entity uses can't go, and that's said" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let first = next([], tables(), "first")?
+            let _ = migrate([first.clone()])?
+
+            let more = tables()
+            edit_column(mut more, "users", "role", { mut c =>
+                c.choices = ["USER", "EDITOR", "ADMIN"]
+            })
+            assert enum_warnings(first, more)? == []
+
+            sql.exec_script("""
+                CREATE TABLE audits (id bigint PRIMARY KEY, actor users_role_enum, all_roles users_role_enum[]);
+                ALTER TABLE posts ADD COLUMN writer users_role_enum GENERATED ALWAYS AS ('USER'::users_role_enum) STORED;
+                """)?
+
+            let users = ["audits.actor", "audits.all_roles", "posts.writer"]
+            assert enum_warnings(first, tables())? == []
+
+            let warned = enum_warnings(first, more)?
+            assert warned.len() == 3
+            for name in users { assert warned.any({ w => w.contains(name) }) }
+
+            // PostgreSQL refuses it, as the warning says.
+            let second = next([first.clone()], more, "second")?
+            assert (try migrate([first.clone(), second])) is .Err(_)
+
+            // A type that goes for good can't go either.
+            let text = tables()
+            edit_column(mut text, "users", "role", { mut c => {
+                c.sql_type = "text"
+                c.choices = []
+            } })
+            assert enum_warnings(first, text)?.len() == 3
+
+            // Another name is no problem, but it doesn't hide other values.
+            let duty = tables()
+            rename_column(mut duty, "users", "role", "duty")
+            edit_column(mut duty, "users", "duty", { mut c => c.sql_type = "\"users_duty_enum\"" })
+            assert enum_warnings(first, duty)? == []
+
+            edit_column(mut duty, "users", "duty", { mut c =>
+                c.choices = ["USER", "EDITOR", "ADMIN"]
+            })
+            assert enum_warnings(first, duty)?.len() == 3
+        }
+    }
+}
+
 test "what no entity can describe is left alone and listed" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?

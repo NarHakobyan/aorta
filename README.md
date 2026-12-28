@@ -262,7 +262,7 @@ if !found.is_empty() {
 `migrations` is a `Vec<aorta.orm.Migration>`: one function in each file, listed by hand. `aorta.orm.migrate` runs those that haven't run, `applied` lists the ones that have, and `revert` undoes the newest.
 
 - **Every migration has to have run** before anything can be compared, and the database user needs the right to create a schema.
-- **Renames are never guessed.** Mark the new name with `was: "old_name"`, or the old column is dropped and its values with it. `found.warnings` says what a migration could lose or fail on.
+- **Renames are never guessed.** Mark the new name with `was: "old_name"`, or the old column is dropped and its values with it. `found.warnings` says what a migration could lose or fail on, also because something that no entity describes still uses an enum type that has to go.
 - **`found.left_alone`** lists what no entity describes, such as views, triggers, check rules, special indexes, columns the database fills in itself, and tables without an entity. Nothing drops those, except that PostgreSQL drops check rules and indexes along with a column they're about.
 - **A rule keeps its name** when its column is renamed. If a new column later takes the old name with a rule of the same kind, the names collide and the migration fails without changing anything. Rename the old rule by hand first.
 - **Undoing** brings a dropped column back without its values. If the table has rows, the column then allows `NULL`.
