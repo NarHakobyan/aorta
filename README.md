@@ -252,6 +252,23 @@ let users = User.query()
 - **A page counts for each row.** This loads the three newest posts of every user, not three in total.
 - **Nothing says that rows were left out.** A `Many` with some of its rows looks like one with all of them, and a `One` whose row was left out is `.Some(.None)`.
 
+#### Only some columns
+
+An excerpt has some of an entity's columns, so a `Post` always has all of its fields. `Of` says which entity it's of, and the other fields are named and typed like those of the entity:
+
+```blood
+@derive(aorta.orm.Excerpt)
+pub struct PostCard {
+    pub of: aorta.orm.Of<Post>,
+    pub id: aorta.Id,
+    pub title: str,
+}
+
+let cards = Post.query().order(Post.c().title, .Asc).excerpts(PostCard.c())?
+```
+
+A field that `Post` doesn't have, or has with another type, doesn't compile. Handwritten SQL can answer excerpts too, with `.query_as<PostCard>()`.
+
 #### Many-to-many
 
 A join entity connects two others, and can have columns of its own. `through` leads over it to the other side:
@@ -322,6 +339,8 @@ Compare in a test too, so that nobody forgets a migration. [blood-server](https:
 | `leftJoinAndSelect` | `with`, or `with_query` for some of the rows |
 | `innerJoin` to filter by a relation | `has` |
 | `existsBy` | `exists` |
+| `select` in the find options | `excerpts`, which answers a struct of its own |
+| `setLock` | `lock` |
 | `repository.save(entity)` | `insert`, or `change` with the columns to write |
 | `TypeOrmModule.forRoot` | `provide { sql.pg.Pooled(pool) }` |
 | `@InjectRepository` | `needs { sql.Db }` |

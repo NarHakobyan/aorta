@@ -105,6 +105,9 @@ pub trait Entity {
 
     fn column_names() -> Vec<str>
 
+    /// The column of the field `field`, or empty if that isn't one.
+    fn column_for(field: str) -> str
+
     /// The column that says when a row last changed, or empty.
     fn updated_name() -> str
 

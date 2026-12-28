@@ -72,6 +72,10 @@ _Avoid_: Model, record
 A link from an entity to the rows of another that belong to it, or that it belongs to.
 _Avoid_: Association, reference
 
+**Excerpt**:
+Some of an entity's columns, as a struct of their own.
+_Avoid_: Projection, partial entity, view
+
 **Join Entity**:
 An entity whose rows link the rows of two others, so that each side can have several of the other.
 _Avoid_: Pivot, junction table, join table

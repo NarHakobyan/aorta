@@ -534,6 +534,7 @@ pub fn derive_entity(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                 body("table_name", quote { $(plan.table) }),
                 body("key_name", quote { $(plan.key) }),
                 body("column_names", quote { [..$(columns.names)] }),
+                body("column_for", columns.column_for),
                 body("updated_name", quote { $(plan.updated) }),
                 body("value_of", columns.value_of),
                 body("keys_of", relations.keys_of),
@@ -779,6 +780,7 @@ priv struct ColumnParts {
     handle_inits: Vec<std.meta.FieldInit>,
     /// The fields of a `Post`, read from a row.
     reads: Vec<std.meta.FieldInit>,
+    column_for: std.meta.Expr,
     value_of: std.meta.Expr,
 }
 
@@ -804,6 +806,7 @@ priv fn column_parts(
         handles: [],
         handle_inits: [],
         reads: [],
+        column_for: quote { "" },
         value_of: quote { $no_value() },
     }
 
@@ -825,6 +828,10 @@ priv fn column_parts(
             name: c.field.clone(),
             value: quote { $cell::<$(c.whole)>($first, $second, $slot)? },
         })
+
+        out.column_for = quote {
+            if $first == $(c.field) { $(c.name) } else { $(out.column_for) }
+        }
 
         out.value_of = quote {
             if $second == $(c.name) {

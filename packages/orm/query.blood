@@ -331,12 +331,19 @@ pub fn Query.lock<E: Entity>(
 }
 
 pub fn Query.all<E: Entity + sql.Row>(q: Query<E>) -> Vec<E> needs { sql.Db } fails { sql.Error } {
-    let window = match q.take {
-        .Some(take) => sql"LIMIT $take OFFSET ${q.skip}"
-        .None => sql.frag("")
-    }
+    found_by<E>(q, window_of(q))?
+}
 
-    found_by<E>(q, window)?
+/// The same rows with only the columns that `P` has: `Post.query().excerpts(PostCard.c())`. Fails
+/// with `Usage` if relations are to be loaded, because an [[Excerpt]] has no place for them.
+pub fn Query.excerpts<E: Entity, P: sql.Row>(q: Query<E>, _columns: Chosen<E, P>) -> Vec<P>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    if !q.relations.is_empty() { fail sql.Error.Usage }
+
+    let columns = [column_of(E.table_name(), c) for c in P.columns()]
+    selecting(q, sql.join_queries(columns, ", "), window_of(q)).query_as<P>()?
 }
 
 /// The first row, or `.None` when there's none.
@@ -360,13 +367,21 @@ pub fn Query.exists<E: Entity>(q: Query<E>) -> bool needs { sql.Db } fails { sql
         .scalar<bool>()?
 }
 
+/// The page that `q` asks for.
+priv fn window_of<E: Entity>(q: Query<E>) -> sql.Query {
+    match q.take { .Some(take) => sql"LIMIT $take OFFSET ${q.skip}", .None => sql.frag("") }
+}
+
+/// The statement for `columns` of the rows that `q` finds.
+priv fn selecting<E: Entity>(q: Query<E>, columns: sql.Query, window: sql.Query) -> sql.Query {
+    sql"SELECT $columns FROM ${sql.ident(E.table_name())} ${sql.where_all(q.conditions)} ${sql.order_by(q.orders)} $window ${q.locking}"
+}
+
 priv fn found_by<E: Entity + sql.Row>(q: Query<E>, window: sql.Query) -> Vec<E>
     needs { sql.Db }
     fails { sql.Error }
 {
-    let rows =
-        sql"${select_from<E>()} ${sql.where_all(q.conditions)} ${sql.order_by(q.orders)} $window ${q.locking}"
-            .query_as<E>()?
+    let rows = selecting(q, columns_of<E>(), window).query_as<E>()?
 
     load(mut rows, q.relations, [])?
 
@@ -395,10 +410,6 @@ priv fn load<E: Entity>(mut rows: Vec<E>, relations: Vec<Loading>, path: Vec<str
 
         load(mut rows, l.inside, there)?
     }
-}
-
-priv fn select_from<E: Entity>() -> sql.Query {
-    sql"SELECT ${columns_of<E>()} FROM ${sql.ident(Entity.table_name<E>())}"
 }
 
 priv fn columns_of<E: Entity>() -> sql.Query {

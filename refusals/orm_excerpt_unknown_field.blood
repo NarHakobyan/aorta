@@ -1,0 +1,16 @@
+// expect: Note has no field `name`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note {
+    id: aorta.Id,
+    title: str,
+    subtitle: Option<str>,
+    parent_id: Option<aorta.Id>,
+    @aorta.orm.Entity(here: "parent_id")
+    parent: aorta.orm.One<Note>,
+}
+
+@derive(aorta.orm.Excerpt)
+struct Card { of: aorta.orm.Of<Note>, name: str }

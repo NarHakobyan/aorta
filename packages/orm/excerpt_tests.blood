@@ -1,0 +1,75 @@
+namespace aorta.orm
+
+@derive(Excerpt)
+struct PostCard { of: Of<Post>, id: aorta.Id, slug: str, author_id: aorta.Id }
+
+@derive(Excerpt)
+struct Contact {
+    role: Role,
+    created_at: std.time.Timestamp,
+    entity: Of<User>,
+    email: Option<str>,
+}
+
+test "a query can answer some of the columns" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script(ROWS)?
+
+            let cards = Post.query()
+                .filter(Post.r().author.any())
+                .order(Post.c().views, .Desc)
+                .page(2, 0)
+                .excerpts(PostCard.c())?
+
+            assert [c.slug.clone() for c in cards] == ["second", "third"]
+            assert [c.id for c in cards] == [id_of(12), id_of(13)]
+            // The column of this one is called user_id.
+            assert [c.author_id for c in cards] == [id_of(1), id_of(2)]
+
+            let people = User.query().order(User.c().id, .Asc).excerpts(Contact.c())?
+            assert [p.role for p in people] == [.Admin, .User, .User]
+            assert people[0].email == .Some("ada@example.com")
+            assert people[2].email is .None
+
+            let .Some(ada) = User.find(id_of(1))? else { fail std.NotFound {} }
+            assert people[0].created_at == ada.created_at
+        }
+    }
+}
+
+test "plain SQL can answer some of the columns too" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script(ROWS)?
+
+            let cards = sql"SELECT slug, user_id, id FROM posts WHERE views > 8"
+                .query_as<PostCard>()?
+
+            assert cards.len() == 1
+            assert cards[0].slug == "second"
+            assert cards[0].id == id_of(12)
+        }
+    }
+}
+
+test "an excerpt has no place for relations" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+
+            assert (try Post.query().with(Post.r().texts).excerpts(PostCard.c())) is .Err(.Usage)
+        }
+    }
+}

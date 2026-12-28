@@ -1,0 +1,106 @@
+/// Structs with some of an entity's columns.
+namespace aorta.orm
+
+/// Says which entity an [[Excerpt]] is of. It holds nothing.
+pub struct Of<E> { pub nothing: () = () }
+
+/// The columns of `P`, which is an [[Excerpt]] of `E`: `PostCard.c()`.
+pub struct Chosen<E, P> { priv nothing: () }
+
+/// For derived code.
+pub fn Chosen.new<E: Entity, P: sql.Row>() -> Chosen<E, P> { Chosen { nothing: () } }
+
+/// Some of an entity's columns. `@derive(aorta.orm.Excerpt)` goes on a struct with a field of type
+/// [[Of]], whose other fields are named and typed like those of the entity:
+///
+///     @derive(aorta.orm.Excerpt)
+///     pub struct PostCard { pub of: aorta.orm.Of<Post>, pub id: aorta.Id, pub slug: str }
+///
+/// `Post.query().excerpts(PostCard.c())` reads only these columns. The struct also implements
+/// `sql.Row`, so `sql"..."` can answer excerpts.
+@deriver(
+    derive_excerpt,
+    outputs: ["impl sql.Row for {T}", "fn {T}.c"],
+    uses: [
+        Of, One, Many, Chosen, Chosen.new, sql.Row, std.Option,
+        aorta.orm.internal.cell, aorta.orm.internal.of, aorta.orm.internal.column_for,
+    ],
+)
+pub trait Excerpt {}
+
+/// For derived code.
+pub fn aorta.orm.internal.of<E: Entity>() -> Of<E> { Of { nothing: () } }
+
+/// For derived code.
+pub fn aorta.orm.internal.column_for<E: Entity>(field: str) -> str { E.column_for(field) }
+
+/// Deriver behind [[Excerpt]].
+pub fn derive_excerpt(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let marks = [f.clone() for f in s.fields() if entity_of(s, f) is .Some(_)]
+    if marks.len() != 1 {
+        fail refused("", "say which entity this is of, with one field `of: aorta.orm.Of<Post>`")
+    }
+
+    let .Some(entity) = entity_of(s, marks[0]) else { fail refused("", "say which entity") }
+    let .Named { def, .. } = s.types[entity.id] else {
+        fail refused(marks[0].name, "`Of` names an entity")
+    }
+
+    let owner = std.meta.def_info(s, def).name
+    let theirs = fields_of(s, def)
+
+    let b = std.meta.builder(s)
+    let me = std.meta.named_ty(mut b, s.target)
+    let target = s.target
+    let cell = std.meta.declared_use(s, "aorta.orm.internal.cell")?
+    let of = std.meta.declared_use(s, "aorta.orm.internal.of")?
+    let new_chosen = std.meta.declared_use(s, "aorta.orm.Chosen.new")?
+    let chosen = generic_ty(mut b, std.meta.declared_use(s, "aorta.orm.Chosen")?, [entity, me])
+    let column_for = std.meta.declared_use(s, "aorta.orm.internal.column_for")?
+    let first = std.meta.param(mut b, 0)
+    let second = std.meta.param(mut b, 1)
+
+    let names: Vec<std.meta.Expr> = []
+    let reads: Vec<std.meta.FieldInit> = []
+    let slot: u64 = 0
+    for f in s.fields() {
+        if f.name == marks[0].name {
+            reads.push(std.meta.FieldInit {
+                name: f.name.clone(),
+                value: quote { $of::<$entity>() },
+            })
+            continue
+        }
+
+        let source = named_field(s, theirs, owner, f.name, f.name)?
+        if source.ty.id != f.ty.id { fail refused(f.name, "it has another type in $owner") }
+
+        names.push(quote { $column_for::<$entity>($(f.name)) })
+        reads.push(std.meta.FieldInit {
+            name: f.name.clone(),
+            value: quote { $cell::<$(f.ty)>($first, $second, $slot)? },
+        })
+        slot += 1
+    }
+
+    if names.is_empty() { fail refused("", "name at least one field of $owner") }
+
+    std.meta.items(b, [
+        plain_fn(std.meta.def_info(s, target).name, "c", chosen, quote {
+            $new_chosen::<$entity, $me>()
+        }),
+        .Impl {
+            trait_def: std.meta.declared_use(s, "sql.Row")?,
+            self_type: me,
+            fns: [
+                body("columns", quote { [..$names] }),
+                body("from_indexed", quote { $target { ..$reads } }),
+            ],
+        },
+    ])
+}
+
+/// The entity that `f` names, if it's an [[Of]].
+priv fn entity_of(s: std.meta.Schema, f: std.meta.Field) -> Option<std.meta.Ty> {
+    std.meta.instance_item(s, f.ty, "aorta.orm.Of")
+}

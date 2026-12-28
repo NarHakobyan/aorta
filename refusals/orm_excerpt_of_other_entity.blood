@@ -1,0 +1,15 @@
+// expect: expected another type, found `aorta.orm.Chosen<program.Note, program.Card>`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note { id: aorta.Id }
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "users")
+struct User { id: aorta.Id }
+
+@derive(aorta.orm.Excerpt)
+struct Card { of: aorta.orm.Of<Note>, id: aorta.Id }
+
+fn cards() -> Vec<Card> needs { sql.Db } fails { sql.Error } { User.query().excerpts(Card.c())? }
