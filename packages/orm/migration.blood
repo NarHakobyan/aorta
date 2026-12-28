@@ -13,10 +13,12 @@ pub fn migrate(migrations: Vec<Migration>) -> u64 needs { sql.Db } fails { sql.E
 
 /// The versions that have run, oldest first.
 pub fn applied() -> Vec<i64> needs { sql.Db } fails { sql.Error } {
-    // `sql.migrate` makes this table the first time it runs.
-    if !sql"SELECT to_regclass('schema_migrations') IS NOT NULL".scalar<bool>()? { return [] }
+    if !has_migrated()? { return [] }
     sql.column<i64>(sql"SELECT version FROM schema_migrations ORDER BY version")?
 }
+
+/// Whether `sql.migrate` ever ran here: it makes this table the first time.
+priv fn has_migrated() -> bool needs { sql.Db } fails { sql.Error } { sql"SELECT to_regclass('schema_migrations') IS NOT NULL".scalar<bool>()? }
 
 /// Undoes the newest migration that has run, whole or not at all, and answers its name, or `.None`
 /// when none has.

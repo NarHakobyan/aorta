@@ -7,13 +7,10 @@ pub struct Docs {
     priv title: str,
     priv version: str,
     priv types: Types,
-    /// Schemas of bodies and answers, for routes such as `POST /import`.
+    /// What bodies and answers contain, for routes such as `POST /import`.
     priv forms: Vec<(str, std.json.Value)>,
-    priv answers: Vec<Answer>,
+    priv answers: Vec<(str, std.json.Value)>,
 }
-
-/// What a route that builds its own response answers with.
-priv struct Answer { route: str, media: str, schema: Option<std.json.Value> }
 
 /// A route takes or answers a type that nobody described with [[Docs.with]].
 @derive(Eq, Show)
@@ -33,24 +30,24 @@ pub fn Docs.with<T: Schema>(move d: Docs) -> Docs {
 /// may come with it.
 pub fn Docs.form<T: Schema>(move d: Docs, route: str, files: Vec<str>) -> Docs {
     let fields = T.schema(mut d.types)
-    let binary = json_object([("type", json_text("string")), ("format", json_text("binary"))])
+    let binary = formatted("binary")
     let uploads = json_object([("type", json_text("object")), ("properties", json_object([(f.clone(), binary.clone()) for f in files]))])
-    let multipart = json_object([("schema", json_object([("allOf", json_list([fields.clone(), uploads]))]))])
-    d.forms.push((route.clone(), json_object([("application/json", json_object([("schema", fields)])), ("multipart/form-data", multipart)])))
+    let multipart = json_object([("allOf", json_list([fields.clone(), uploads]))])
+    d.forms.push((route.clone(), json_object([("application/json", with_schema(fields)), ("multipart/form-data", with_schema(multipart))])))
     d
 }
 
 /// Says that `route`, which builds its own `http.Response`, answers with a `T` as JSON.
 pub fn Docs.answers<T: Schema>(move d: Docs, route: str) -> Docs {
     let schema = T.schema(mut d.types)
-    d.answers.push(Answer { route: route.clone(), media: "application/json", schema: .Some(schema) })
+    d.answers.push((route.clone(), json_object([("application/json", with_schema(schema))])))
     d
 }
 
 /// Says that `route`, which builds its own `http.Response`, answers with something else than a
 /// type of the application, such as `text/html`.
 pub fn Docs.answers_as(move d: Docs, route: str, media: str) -> Docs {
-    d.answers.push(Answer { route: route.clone(), media: media.clone(), schema: .None })
+    d.answers.push((route.clone(), json_object([(media.clone(), json_object([]))])))
     d
 }
 
@@ -62,10 +59,8 @@ pub fn Docs.json(d: Docs, contract: http.ApiContract, access_rules: AccessRules)
         let rule: Rule = match access_rules.routes.get_view(i) { .Some(r) => r.rule.clone(), .None => .SignedIn }
         let operation = operation_of(d, endpoint, rule)?
         let method = std.text.ascii_lower_str(http.method_name(endpoint.method))
-        let there: Option<u64> = .None
-        for j in 0..paths.len() { if paths[j].0 == endpoint.path { there = .Some(j) } }
-        match there {
-            .Some(j) => { paths[j] = (endpoint.path.clone(), with_member(paths[j].1, method, operation)) }
+        match paths.find_index({ p => p.0 == endpoint.path }) {
+            .Some(i) => { paths[i].1 = with_member(paths[i].1, method, operation) }
             .None => paths.push((endpoint.path.clone(), json_object([(method, operation)])))
         }
     }
@@ -82,12 +77,15 @@ pub fn Docs.json(d: Docs, contract: http.ApiContract, access_rules: AccessRules)
     ]).encode()
 }
 
+/// What a body or an answer of one media type looks like.
+priv fn with_schema(schema: std.json.Value) -> std.json.Value { json_object([("schema", schema.clone())]) }
+
 priv fn problem_schema() -> std.json.Value {
-    let text = json_object([("type", json_text("string"))])
+    let text = typed("string")
     let error = json_object([("type", json_text("object")), ("properties", json_object([("field", text.clone()), ("code", text.clone()), ("message", text.clone())]))])
     json_object([("type", json_text("object")), ("properties", json_object([
         ("title", text.clone()),
-        ("status", json_object([("type", json_text("integer"))])),
+        ("status", typed("integer")),
         ("code", text.clone()),
         ("detail", text),
         ("errors", json_object([("type", json_text("array")), ("items", error)])),
@@ -115,7 +113,7 @@ priv fn operation_of(d: Docs, endpoint: http.EndpointContract, rule: Rule) -> st
             .Body | .Form => {
                 validated = true
                 let media: str = if p.location is .Body { "application/json" } else { "application/x-www-form-urlencoded" }
-                request = .Some(json_object([(media, json_object([("schema", schema_named(d, route, p.type_name)?)]))]))
+                request = .Some(json_object([(media, with_schema(schema_named(d, route, p.type_name)?))]))
             }
             .RawBody => { request = .Some(json_object([("application/octet-stream", json_object([]))])) }
         }
@@ -126,14 +124,8 @@ priv fn operation_of(d: Docs, endpoint: http.EndpointContract, rule: Rule) -> st
     }
 
     let responses: Vec<(str, std.json.Value)> = [("${endpoint.status}", answer_of(d, route, endpoint)?)]
-    match rule {
-        .Public => {}
-        .SignedIn => responses.push(("401", refusal("Needs a signed-in user.")))
-        .AnyRole { roles } => {
-            responses.push(("401", refusal("Needs a signed-in user.")))
-            responses.push(("403", refusal("Needs one of the roles ${std.text.join(roles, ", ")}.")))
-        }
-    }
+    if !(rule is .Public) { responses.push(("401", refusal("Needs a signed-in user."))) }
+    if rule is .AnyRole { roles } { responses.push(("403", refusal("Needs one of the roles ${std.text.join(roles, ", ")}."))) }
     if validated { responses.push(("422", refusal("Something in the request is wrong. `errors` has an entry for each field."))) }
     responses.push(("default", refusal("The request was refused or failed.")))
 
@@ -174,18 +166,17 @@ priv fn query_fields(whole_type: std.json.Value) -> Vec<std.json.Value> {
 }
 
 priv fn refusal(why: str) -> std.json.Value {
-    json_object([("description", json_text(why)), ("content", json_object([("application/problem+json", json_object([("schema", reference("Problem"))]))]))])
+    json_object([("description", json_text(why)), ("content", json_object([("application/problem+json", with_schema(reference("Problem")))]))])
 }
 
 priv fn answer_of(d: Docs, route: str, endpoint: http.EndpointContract) -> std.json.Value fails { Undocumented } {
     if endpoint.response_type == "()" { return json_object([("description", json_text("Done, with an empty body."))]) }
-    if d.answers.find({ a => a.route == route }) is .Some(own) {
-        let shape = match own.schema { .Some(schema) => json_object([("schema", schema.clone())]), .None => json_object([]) }
-        return json_object([("description", json_text("Success.")), ("content", json_object([(own.media.clone(), shape)]))])
+    if d.answers.find({ a => a.0 == route }) is .Some((_, content)) {
+        return json_object([("description", json_text("Success.")), ("content", content)])
     }
     let schema = schema_named(d, route, endpoint.response_type)?
     let media: str = if endpoint.response_type == "str" { "text/plain" } else { "application/json" }
-    json_object([("description", json_text("Success.")), ("content", json_object([(media, json_object([("schema", schema)]))]))])
+    json_object([("description", json_text("Success.")), ("content", json_object([(media, with_schema(schema))]))])
 }
 
 priv fn described(d: Docs, type_name: str) -> Option<std.json.Value> {
@@ -204,14 +195,15 @@ priv fn schema_named(d: Docs, route: str, type_name: str) -> std.json.Value fail
         "Id" | "Uuid" => return Schema.schema<Id>(mut types)
         _ => {}
     }
-    for (start, optional) in [("Vec<", false), ("Option<", true)] {
-        if type_name.starts_with(start) && type_name.ends_with(">") {
-            let inner = schema_named(d, route, type_name[start.len()..type_name.len() - 1].clone())?
-            return if optional { or_null(inner) } else { json_object([("type", json_text("array")), ("items", inner)]) }
-        }
-    }
-    if described(d, type_name) is .None { fail Undocumented { route: route.clone(), type_name: type_name.clone() } }
+    if argument_of(type_name, "Vec<") is .Some(inner) { return json_object([("type", json_text("array")), ("items", schema_named(d, route, inner)?)]) }
+    if argument_of(type_name, "Option<") is .Some(inner) { return or_null(schema_named(d, route, inner)?) }
+    if !d.types.found.any({ t => t.0 == type_name }) { fail Undocumented { route: route.clone(), type_name: type_name.clone() } }
     reference(type_name)
+}
+
+/// `Post` out of `Vec<Post>`, when `start` is `Vec<`.
+priv fn argument_of(type_name: str, start: str) -> Option<str> {
+    if type_name.starts_with(start) && type_name.ends_with(">") { .Some(type_name[start.len()..type_name.len() - 1].clone()) } else { .None }
 }
 
 // Swagger UI, from a fixed version on a public CDN. The hashes keep the browser from running

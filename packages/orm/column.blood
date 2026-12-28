@@ -101,15 +101,15 @@ priv fn text_of(value: sql.Val) -> str fails { sql.Error } { sql.FromVal.from_va
 
 /// For derived code.
 pub fn aorta.orm.internal.choice_stored<T: std.Eq>(value: T, names: Vec<str>, values: Vec<T>) -> sql.Val {
-    for i in 0..values.len() { if values[i] == value { return sql.text(names[i]) } }
-    .Null
+    let at = values.find_index({ v => v == value }) ?? return .Null
+    sql.text(names[at])
 }
 
 /// For derived code.
 pub fn aorta.orm.internal.choice_loaded<T: std.Copy>(value: sql.Val, names: Vec<str>, values: Vec<T>) -> T fails { sql.Error } {
-    let name = sql.FromVal.from_val<str>(value)?
-    for i in 0..names.len() { if names[i] == name { return values[i] } }
-    fail sql.Error.Decode
+    let name = text_of(value)?
+    let at = names.find_index({ n => n == name }) ?? fail sql.Error.Decode
+    values[at]
 }
 
 /// For derived code.
@@ -118,24 +118,23 @@ pub fn aorta.orm.internal.choice_kind(names: Vec<str>) -> Kind { Kind { sql_type
 /// Deriver behind [[Column]].
 pub fn derive_column(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let variants = s.variants()
-    if variants.is_empty() { fail std.meta.Refused { field: "", reason: "@derive(aorta.orm.Column) goes on an enum without fields" } }
+    if variants.is_empty() { fail refused("", "@derive(aorta.orm.Column) goes on an enum without fields") }
     let b = std.meta.builder(s)
     let me = std.meta.named_ty(mut b, s.target)
     let value = std.meta.param(mut b, 0)
     let names: Vec<std.meta.Expr> = []
     let values: Vec<std.meta.Expr> = []
     for v in variants {
-        if v.fields.len() > 0 { fail std.meta.Refused { field: v.name.clone(), reason: "@derive(aorta.orm.Column) goes on an enum without fields" } }
+        if v.fields.len() > 0 { fail refused(v.name, "@derive(aorta.orm.Column) goes on an enum without fields") }
         names.push(std.meta.str_lit(mut b, std.meta.attr_str(v.attrs, "name", v.name)?))
         values.push(std.meta.enum_unit(mut b, s.target, v.name))
     }
     let kind = std.meta.declared_use(s, "aorta.orm.internal.choice_kind")?
     let store = std.meta.declared_use(s, "aorta.orm.internal.choice_stored")?
     let load = std.meta.declared_use(s, "aorta.orm.internal.choice_loaded")?
-    let loaded: std.meta.Expr = quote { $load::<$me>($value, [..$names], [..$values]) }
     std.meta.emit(b, [
-        std.meta.ImplFn { name: "stored", overflow: .Default, body: quote { $store::<$me>($value, [..$names], [..$values]) } },
-        std.meta.ImplFn { name: "kind", overflow: .Default, body: quote { $kind([..$names]) } },
-        std.meta.ImplFn { name: "loaded", overflow: .Default, body: quote { $loaded? } },
+        body("stored", quote { $store::<$me>($value, [..$names], [..$values]) }),
+        body("kind", quote { $kind([..$names]) }),
+        body("loaded", quote { $load::<$me>($value, [..$names], [..$values])? }),
     ])
 }

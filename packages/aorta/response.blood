@@ -21,12 +21,11 @@ priv const SECURITY_HEADERS: [(str, str); 12] = [
 priv const COMPRESS_FROM_BYTES: u64 = 1024
 
 priv fn finish(options: Options, req: http.Request, move res: http.Response) -> http.Response {
-    let out = res
-    if options.cors is .Some(cors) { req.apply_cors(mut out, cors) }
+    if options.cors is .Some(cors) { req.apply_cors(mut res, cors) }
     for (name, value) in SECURITY_HEADERS {
-        if out.header(name) is .None { out = (move out).with_added_header(name, value) }
+        if res.header(name) is .None { res = (move res).with_added_header(name, value) }
     }
-    if options.compress { compressed(req, move out) } else { out }
+    if options.compress { compressed(req, move res) } else { res }
 }
 
 /// The 404 or 405 for a request that matched no route.
@@ -41,15 +40,16 @@ priv fn unmatched(req: http.Request) -> Option<http.Response> {
 
 priv fn compressed(req: http.Request, move res: http.Response) -> http.Response {
     if !is_text(res.content_type) || res.header("Content-Encoding") is .Some(_) { return res }
-    let plain: Vec<u8> = match res.body {
-        .Text(text) => std.bytes.of_str(text)
-        .Bytes(bytes) => bytes.clone()
-        .Empty | .SizedEmpty(_) => return res
-    }
-    if plain.len() < COMPRESS_FROM_BYTES { return res }
+    let size = match res.body { .Text(text) => text.len(), .Bytes(bytes) => bytes.len(), .Empty | .SizedEmpty(_) => 0 }
+    if size < COMPRESS_FROM_BYTES { return res }
     let out = (move res).with_added_header("Vary", "Accept-Encoding")
     if !accepts_gzip(req) { return out }
-    out.body = .Bytes(std.compress.gzip.compress(plain))
+    let packed = match out.body {
+        .Text(text) => std.compress.gzip.compress(text)
+        .Bytes(bytes) => std.compress.gzip.compress(bytes)
+        .Empty | .SizedEmpty(_) => return out
+    }
+    out.body = .Bytes(packed)
     (move out).with_added_header("Content-Encoding", "gzip")
 }
 

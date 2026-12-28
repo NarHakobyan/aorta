@@ -75,7 +75,11 @@ pub fn refuse(status: u16, code: str) -> Refused needs { Refusals } {
 /// Refuses the request with 422 because of one field, the way validation does. For rules that
 /// need more than the field itself, such as two fields that must match.
 pub fn refuse_field(field: str, code: str, message: str) -> Refused needs { Refusals } {
-    Refusals.note(Reason { status: 422, code: .None, errors: [FieldError { field: field.clone(), code: code.clone(), message: message.clone() }] })
+    refuse_fields([FieldError { field: field.clone(), code: code.clone(), message: message.clone() }])
+}
+
+priv fn refuse_fields(errors: Vec<FieldError>) -> Refused needs { Refusals } {
+    Refusals.note(Reason { status: 422, code: .None, errors: errors.clone() })
     Refused { status: 422 }
 }
 
@@ -130,11 +134,9 @@ priv fn language_of(options: Options, req: http.Request) -> Option<str> {
     for offer in (req.header("Accept-Language") ?? "").split(",") {
         let parts = offer.split(";")
         let weight: f64 = if parts.len() > 1 { std.num.parse_f64(parts[1].trim().replace("q=", "")) ?? 0.0 } else { 1.0 }
-        if weight > best_weight {
-            if supported(options.languages, parts[0].trim()) is .Some(found) {
-                best = .Some(found)
-                best_weight = weight
-            }
+        if weight > best_weight && supported(options.languages, parts[0].trim()) is .Some(found) {
+            best = .Some(found)
+            best_weight = weight
         }
     }
     best

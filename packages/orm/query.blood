@@ -123,8 +123,8 @@ pub fn Query.all<E: Entity + sql.Row>(q: Query<E>) -> Vec<E> needs { sql.Db } fa
 
 /// The first row, or `.None` when there's none.
 pub fn Query.first<E: Entity + sql.Row>(q: Query<E>) -> Option<E> needs { sql.Db } fails { sql.Error } {
-    for row in move found_by<E>(q, sql"LIMIT 1")? { return .Some(move row) }
-    .None
+    let rows = found_by<E>(q, sql"LIMIT 1")?
+    rows.try_remove(0)
 }
 
 /// How many rows there are, whatever the page.
@@ -154,7 +154,5 @@ priv fn fetched(q: sql.Query) -> sql.Rows needs { sql.Db } fails { sql.Error } {
 priv fn read_rows<T: sql.Row>(rows: sql.Rows) -> Vec<T> fails { sql.Error } {
     if rows.items.is_empty() { return [] }
     let map = sql.resolve_columns(T.columns(), rows.columns)?
-    let out: Vec<T> = []
-    for r in rows.items { out.push(T.from_indexed(r, map)?) }
-    out
+    [T.from_indexed(r, map)? for r in rows.items]
 }

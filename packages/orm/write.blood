@@ -33,15 +33,15 @@ pub fn aorta.orm.internal.insert_as_is<E: Entity + sql.Row, N: Draft>(row: N) ->
 /// For derived code: `Country.insert_all(rows)`, for keys that are part of the row.
 pub fn aorta.orm.internal.insert_all_as_is<E: Entity + sql.Row, N: Draft>(rows: Vec<N>) -> Vec<E> needs { sql.Db } fails { sql.Error } { inserted<E>(N.columns(), [N.values(r) for r in rows])? }
 
-priv fn with_key<E: Entity + sql.Row>(columns: Vec<str>) -> Vec<str> {
+priv fn with_key<E: Entity + sql.Row>(move columns: Vec<str>) -> Vec<str> {
     let out: Vec<str> = [Entity.key_name<E>()]
-    for c in columns { out.push(c.clone()) }
+    out.append_move(columns)
     out
 }
 
-priv fn with_new_id(values: Vec<Option<sql.Val>>) -> Vec<Option<sql.Val>> needs { std.sys.Random, std.sys.Clock } fails { std.os.Errno } {
+priv fn with_new_id(move values: Vec<Option<sql.Val>>) -> Vec<Option<sql.Val>> needs { std.sys.Random, std.sys.Clock } fails { std.os.Errno } {
     let out: Vec<Option<sql.Val>> = [.Some(sql.text(aorta.Id.new()?.text()))]
-    for v in values { out.push(v.clone()) }
+    out.append_move(values)
     out
 }
 
@@ -57,21 +57,16 @@ priv fn inserted<E: Entity + sql.Row>(columns: Vec<str>, rows: Vec<Vec<Option<sq
     sql"INSERT INTO ${sql.ident(Entity.table_name<E>())} ($names) VALUES ${sql.join_queries(lines, ", ")} RETURNING ${columns_of<E>()}".returning_all<E>()?
 }
 
-priv fn the_one<E>(move rows: Vec<E>) -> E fails { sql.Error } {
-    for row in move rows { return move row }
-    fail sql.Error.NotFound
-}
+priv fn the_one<E>(move rows: Vec<E>) -> E fails { sql.Error } { rows.try_remove(0) ?? fail sql.Error.NotFound }
 
 /// For derived code: `Post.find(id)`.
 pub fn aorta.orm.internal.find<E: Entity + sql.Row, K: Column>(key: K) -> Option<E> needs { sql.Db } fails { sql.Error } { Query.new<E>().filter(with_key_of<E, K>(key)).first()? }
 
 /// For derived code: `Post.delete(id)`.
-pub fn aorta.orm.internal.delete<E: Entity, K: Column>(key: K) -> bool needs { sql.Db } fails { sql.Error } { delete_rows<E>(with_key_of<E, K>(key))? > 0 }
+pub fn aorta.orm.internal.delete<E: Entity, K: Column>(key: K) -> bool needs { sql.Db } fails { sql.Error } { aorta.orm.internal.delete_where<E>(with_key_of<E, K>(key))? > 0 }
 
 /// For derived code: `Post.delete_where(condition)`.
-pub fn aorta.orm.internal.delete_where<E: Entity>(condition: Condition<E>) -> i64 needs { sql.Db } fails { sql.Error } { delete_rows<E>(condition)? }
-
-priv fn delete_rows<E: Entity>(condition: Condition<E>) -> i64 needs { sql.Db } fails { sql.Error } { sql"DELETE FROM ${sql.ident(Entity.table_name<E>())} ${only_where(condition.made)?}".exec()? }
+pub fn aorta.orm.internal.delete_where<E: Entity>(condition: Condition<E>) -> i64 needs { sql.Db } fails { sql.Error } { sql"DELETE FROM ${sql.ident(Entity.table_name<E>())} ${only_where(condition.made)?}".exec()? }
 
 priv fn with_key_of<E: Entity, K: Column>(key: K) -> Condition<E> { Condition { made: sql"${column_of(Entity.table_name<E>(), Entity.key_name<E>())} = ${K.stored(key)}" } }
 
@@ -108,8 +103,7 @@ pub fn Change.run<E: Entity>(c: Change<E>) -> i64 needs { sql.Db } fails { sql.E
 pub fn Change.row<E: Entity + sql.Row>(c: Change<E>) -> Option<E> needs { sql.Db } fails { sql.Error } { sql"${changing<E>(c)?} RETURNING ${columns_of<E>()}".returning_opt<E>()? }
 
 priv fn changing<E: Entity>(c: Change<E>) -> sql.Query fails { sql.Error } {
-    let sets: Vec<sql.Query> = []
-    for i in 0..c.names.len() { sets.push(sql"${sql.ident(c.names[i])} = ${c.values[i]}") }
+    let sets = [sql"${sql.ident(c.names[i])} = ${c.values[i]}" for i in 0..c.names.len()]
     let updated = Entity.updated_name<E>()
     if updated != "" && !c.names.contains(updated) { sets.push(sql"${sql.ident(updated)} = now()") }
     if sets.is_empty() { fail sql.Error.Usage }

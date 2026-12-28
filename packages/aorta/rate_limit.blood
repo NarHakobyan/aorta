@@ -51,6 +51,6 @@ priv fn client_of(options: Options, req: http.Request) -> str {
 
 priv fn over_limit(options: Options, req: http.Request) -> Option<http.Response> needs { RateLimiter } {
     let .Some(path) = req.route_pattern() else { return .None }
-    let .Some(secs) = RateLimiter.wait_secs("${client_of(options, req)} ${http.method_name(req.method())} $path") else { return .None }
+    let .Some(secs) = RateLimiter.wait_secs("${client_of(options, req)} ${route_key(req.method(), path)}") else { return .None }
     .Some(http.Response.status_problem(429).with_header("Retry-After", "$secs"))
 }

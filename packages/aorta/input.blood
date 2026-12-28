@@ -64,13 +64,18 @@ pub struct Raw {
     priv how: Input.Attrs,
 }
 
-/// A whole body or query string.
-priv fn whole(value: std.json.Value, spelled: bool) -> Raw { Raw { value: .Some(value.clone()), at: "", spelled, how: Input.Attrs {} } }
+/// Reads a whole body, query string or form as `T`, or answers everything that's wrong with it.
+priv fn read_whole<T: Input>(move value: std.json.Value, spelled: bool) -> Result<T, Vec<FieldError>> {
+    let errors = FieldErrors { found: [] }
+    let raw = Raw { value: .Some(value), at: "", spelled, how: Input.Attrs {} }
+    match move T.read(raw, mut errors) {
+        .Some(found) => .Ok(move found)
+        .None => .Err(errors.found)
+    }
+}
 
 /// Everything wrong with one request, in the order it was found.
 pub struct FieldErrors { priv found: Vec<FieldError> }
-
-priv fn no_errors() -> FieldErrors { FieldErrors { found: [] } }
 
 priv fn add_error(mut e: FieldErrors, at: str, code: str, message: str) {
     e.found.push(FieldError { field: at.clone(), code: code.clone(), message: message.clone() })
@@ -83,9 +88,26 @@ priv fn wrong(raw: Raw, mut errors: FieldErrors, code: str, message: str) {
     }
 }
 
-priv fn spelled_text(raw: Raw) -> Option<str> {
-    if !raw.spelled { return .None }
-    match raw.value { .Some(.Str { value }) => .Some(value.trim()), _ => .None }
+priv fn spelled_text(raw: Raw) -> Option<str> { if raw.spelled { text_in(raw) } else { .None } }
+
+/// The text that was sent, without the spaces around it.
+priv fn text_in(raw: Raw) -> Option<str> { match raw.value { .Some(.Str { value }) => .Some(value.trim()), _ => .None } }
+
+/// Reads a value that's always written as text, such as a date.
+priv fn read_text<T>(raw: Raw, mut errors: FieldErrors, code: str, message: str, parse: str -> Option<T>) -> Option<T> {
+    let found: Option<T> = match text_in(raw) { .Some(text) => parse(text), .None => .None }
+    if found is .None { wrong(raw, mut errors, code, message) }
+    found
+}
+
+/// Reads a number, which is text in a query string.
+priv fn read_number<T>(raw: Raw, mut errors: FieldErrors, code: str, message: str, parse: str -> Option<T>, convert: std.json.Value -> Option<T>) -> Option<T> {
+    let found: Option<T> = match spelled_text(raw) {
+        .Some(text) => parse(text)
+        .None => match raw.value { .Some(v) => convert(v), .None => .None }
+    }
+    if found is .None { wrong(raw, mut errors, code, message) }
+    found
 }
 
 impl Input for str {
@@ -128,76 +150,37 @@ impl Input for bool {
     fn write(value: bool) -> std.json.Value { .Bool { value } }
 }
 
-priv fn u64_of(text: str) -> Option<u64> {
-    .Some(std.num.parse_u64(text) catch { std.Malformed { .. } => return .None, std.Overflow {} => return .None })
-}
-
-priv fn i64_of(text: str) -> Option<i64> {
-    .Some(std.num.parse_i64(text) catch { std.Malformed { .. } => return .None, std.Overflow {} => return .None })
-}
+priv fn u64_of(text: str) -> Option<u64> { (try std.num.parse_u64(text)).ok() }
 
 impl Input for u64 {
-    fn read(raw: Raw, mut errors: FieldErrors) -> Option<u64> {
-        let found: Option<u64> = match spelled_text(raw) {
-            .Some(text) => u64_of(text)
-            .None => match raw.value { .Some(v) => v.as_u64(), .None => .None }
-        }
-        if found is .None { wrong(raw, mut errors, "whole_number", "must be a whole number") }
-        found
-    }
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<u64> { read_number(raw, mut errors, "whole_number", "must be a whole number", { t => u64_of(t) }, { v => v.as_u64() }) }
     fn write(value: u64) -> std.json.Value { std.json.Value.from_u64(value) }
 }
 
 impl Input for i64 {
-    fn read(raw: Raw, mut errors: FieldErrors) -> Option<i64> {
-        let found: Option<i64> = match spelled_text(raw) {
-            .Some(text) => i64_of(text)
-            .None => match raw.value { .Some(v) => v.as_i64(), .None => .None }
-        }
-        if found is .None { wrong(raw, mut errors, "whole_number", "must be a whole number") }
-        found
-    }
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<i64> { read_number(raw, mut errors, "whole_number", "must be a whole number", { t => (try std.num.parse_i64(t)).ok() }, { v => v.as_i64() }) }
     fn write(value: i64) -> std.json.Value { std.json.Value.from_i64(value) }
 }
 
 impl Input for f64 {
-    fn read(raw: Raw, mut errors: FieldErrors) -> Option<f64> {
-        let found: Option<f64> = match spelled_text(raw) {
-            .Some(text) => (try std.num.parse_f64(text)).ok()
-            .None => match raw.value { .Some(v) => v.as_f64(), .None => .None }
-        }
-        if found is .None { wrong(raw, mut errors, "number", "must be a number") }
-        found
-    }
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<f64> { read_number(raw, mut errors, "number", "must be a number", { t => (try std.num.parse_f64(t)).ok() }, { v => v.as_f64() }) }
     fn write(value: f64) -> std.json.Value { std.json.Value.from_f64(value) }
 }
 
 impl Input for std.Uuid {
-    fn read(raw: Raw, mut errors: FieldErrors) -> Option<std.Uuid> {
-        let found: Option<std.Uuid> = match raw.value { .Some(.Str { value }) => (try std.Uuid.parse(value.trim())).ok(), _ => .None }
-        if found is .None { wrong(raw, mut errors, "uuid", "must be a UUID") }
-        found
-    }
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<std.Uuid> { read_text(raw, mut errors, "uuid", "must be a UUID", { t => (try std.Uuid.parse(t)).ok() }) }
     fn write(value: std.Uuid) -> std.json.Value { .Str { value: value.text() } }
 }
 
 /// A day, as `2026-12-27`.
 impl Input for std.time.Date {
-    fn read(raw: Raw, mut errors: FieldErrors) -> Option<std.time.Date> {
-        let found: Option<std.time.Date> = match raw.value { .Some(.Str { value }) => (try std.time.parse_date(value.trim())).ok(), _ => .None }
-        if found is .None { wrong(raw, mut errors, "date", "must be a date such as 2026-12-27") }
-        found
-    }
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<std.time.Date> { read_text(raw, mut errors, "date", "must be a date such as 2026-12-27", { t => (try std.time.parse_date(t)).ok() }) }
     fn write(value: std.time.Date) -> std.json.Value { .Str { value: std.time.format_date(value) } }
 }
 
 /// A moment, as `2026-12-27T18:30:00Z` or with an offset such as `+04:00`. It's always written in UTC.
 impl Input for std.time.Timestamp {
-    fn read(raw: Raw, mut errors: FieldErrors) -> Option<std.time.Timestamp> {
-        let found: Option<std.time.Timestamp> = match raw.value { .Some(.Str { value }) => (try std.time.parse_rfc3339(value.trim())).ok(), _ => .None }
-        if found is .None { wrong(raw, mut errors, "date_time", "must be a date and time such as 2026-12-27T18:30:00Z") }
-        found
-    }
+    fn read(raw: Raw, mut errors: FieldErrors) -> Option<std.time.Timestamp> { read_text(raw, mut errors, "date_time", "must be a date and time such as 2026-12-27T18:30:00Z", { t => (try std.time.parse_rfc3339(t)).ok() }) }
     fn write(value: std.time.Timestamp) -> std.json.Value { .Str { value: std.time.format_rfc3339(value) } }
 }
 
@@ -205,7 +188,7 @@ impl<T: Input> Input for Option<T> {
     fn read(raw: Raw, mut errors: FieldErrors) -> Option<Option<T>> {
         match raw.value {
             .None | .Some(.Null) => .Some(.None)
-            .Some(_) => match move T.read(raw, mut errors) { .Some(v) => .Some(.Some(move v)), .None => .None }
+            .Some(_) => T.read(raw, mut errors).map({ move v => Option.Some(move v) })
         }
     }
     fn write(value: Option<T>) -> std.json.Value { match value { .Some(v) => T.write(v), .None => .Null } }
@@ -234,15 +217,18 @@ impl<T: Input> Input for Vec<T> {
         let items: Vec<std.json.Value> = match raw.value {
             .Some(.List { items }) => items.view_of().to_vec()
             // `?tag=a` is a list with one item.
-            .Some(one) => if raw.spelled { [one.clone()] } else { wrong(raw, mut errors, "list", "must be a list"); return .None }
-            .None => { wrong(raw, mut errors, "list", "must be a list"); return .None }
+            .Some(one) if raw.spelled => [one.clone()]
+            _ => { wrong(raw, mut errors, "list", "must be a list"); return .None }
         }
+        let sent = items.len()
         let out: Vec<T> = []
-        for i in 0..items.len() {
-            let item = Raw { value: .Some(items[i].clone()), at: "${raw.at}[$i]", spelled: raw.spelled, how: raw.how.clone() }
-            match move T.read(item, mut errors) { .Some(v) => out.push(move v), .None => {} }
+        let i: u64 = 0
+        for item in move items {
+            let one = Raw { value: .Some(item), at: "${raw.at}[$i]", spelled: raw.spelled, how: raw.how.clone() }
+            match move T.read(one, mut errors) { .Some(v) => out.push(move v), .None => {} }
+            i += 1
         }
-        if out.len() == items.len() { .Some(move out) } else { .None }
+        if out.len() == sent { .Some(move out) } else { .None }
     }
     fn write(value: Vec<T>) -> std.json.Value {
         let items: Vec<std.json.Value> = [T.write(v) for v in value]

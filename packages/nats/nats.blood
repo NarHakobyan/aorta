@@ -30,9 +30,7 @@ pub fn Server.send(s: Server, pattern: str, data: std.json.Value, timeout_ms: u6
     let id = unique()?
     let answer = s.request(pattern, "{\"pattern\":${std.json.encode(pattern)},\"data\":${data.encode()},\"id\":\"$id\"}", timeout_ms)?
     let packet = std.json.Value.parse(answer) catch { std.json.Bad { .. } => fail Failed.Invalid { why: "the answer isn't JSON" } }
-    if packet.get_view("err") is .Some(err) {
-        if !err.is_null() { fail Failed.Invalid { why: err.encode() } }
-    }
+    if packet.get_view("err") is .Some(err) && !err.is_null() { fail Failed.Invalid { why: err.encode() } }
     match packet.get_view("response") { .Some(response) => response.to_owned(), .None => .Null }
 }
 
@@ -47,15 +45,11 @@ pub fn Server.request(s: Server, subject: str, payload: str, timeout_ms: u64) ->
     let received: Vec<u8> = []
     let at: u64 = 0
     loop () {
-        match next_frame(received, mut at)? {
-            .Some(.Message { payload: answer }) => return answer
-            .Some(.NobodyListens) => fail Failed.NobodyListens
-            .Some(.Error { said }) => fail Failed.Invalid { why: said }
-            .Some(.Ping) => say(fd, "PONG\r\n")?
-            .Some(.Other) | .Some(.Pong) => {}
-            .None => receive(fd, mut received, deadline)?
+        match heard(fd, mut received, mut at, deadline)? {
+            .Message { payload: answer } => return answer
+            .NobodyListens => fail Failed.NobodyListens
+            _ => continue()
         }
-        continue()
     }
 }
 
@@ -69,16 +63,7 @@ pub fn Server.publish(s: Server, subject: str, payload: str, timeout_ms: u64) ne
     say(fd, "${HELLO}PUB $subject ${payload.len()}\r\n$payload\r\nPING\r\n")?
     let received: Vec<u8> = []
     let at: u64 = 0
-    loop () {
-        match next_frame(received, mut at)? {
-            .Some(.Pong) => return
-            .Some(.Error { said }) => fail Failed.Invalid { why: said }
-            .Some(.Ping) => say(fd, "PONG\r\n")?
-            .Some(_) => {}
-            .None => receive(fd, mut received, deadline)?
-        }
-        continue()
-    }
+    while !(heard(fd, mut received, mut at, deadline)? is .Pong) {}
 }
 
 priv const HELLO: str = "CONNECT {\"verbose\":false,\"pedantic\":false,\"headers\":true,\"no_responders\":true,\"lang\":\"blood\",\"version\":\"0.1.0\"}\r\n"
@@ -105,6 +90,19 @@ priv fn dial(s: Server, timeout_ms: u64) -> std.os.Fd needs { std.sys.Net, std.s
 
 priv fn say(fd: std.os.Fd, text: str) needs { std.sys.Net } fails { Failed } {
     std.sys.Net.send(fd, std.bytes.of_str(text)) catch { e => fail Failed.Unreachable { why: "$e" } }
+}
+
+/// Waits until `deadline` for the next frame. Answers a `PING` itself, and fails with an error of the server.
+priv fn heard(fd: std.os.Fd, mut received: Vec<u8>, mut at: u64, deadline: u64) -> Frame needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failed } {
+    loop () {
+        match next_frame(received, mut at)? {
+            .Some(.Error { said }) => fail Failed.Invalid { why: said }
+            .Some(.Ping) => say(fd, "PONG\r\n")?
+            .Some(frame) => return frame
+            .None => receive(fd, mut received, deadline)?
+        }
+        continue()
+    }
 }
 
 /// Waits until `deadline` for more bytes.
@@ -154,31 +152,30 @@ priv fn next_frame(received: Vec<u8>, mut at: u64) -> Option<Frame> fails { Fail
     // MSG <subject> <sid> [reply] <bytes>, HMSG <subject> <sid> [reply] <header bytes> <all bytes>
     let headed = kind == "HMSG"
     let least: u64 = if headed { 5 } else { 4 }
-    if words.len() < least || words.len() > least + 1 { fail Failed.Invalid { why: "the server sent a broken message" } }
+    if words.len() < least || words.len() > least + 1 { fail broken() }
     let total = size(words[words.len() - 1])?
     let head: u64 = if headed { size(words[words.len() - 2])? } else { 0 }
-    if head > total { fail Failed.Invalid { why: "the server sent a broken message" } }
+    if head > total { fail broken() }
     let start = end + 2
     if received.len() < start + total + 2 { return .None }
-    if received[start + total] != '\r' || received[start + total + 1] != '\n' { fail Failed.Invalid { why: "the server sent a broken message" } }
+    if received[start + total] != '\r' || received[start + total + 1] != '\n' { fail broken() }
     let payload = std.bytes.to_str(received[start + head..start + total]) catch { std.Malformed { .. } => fail Failed.Invalid { why: "the answer isn't text" } }
     at = start + total + 2
-    let refused = std.bytes.of_str("NATS/1.0 503")
-    if total == head && head >= refused.len() && received[start..start + refused.len()] == refused.view_of() { return .Some(.NobodyListens) }
+    if total == head && std.bytes.starts_with(received[start..start + head], "NATS/1.0 503") { return .Some(.NobodyListens) }
     .Some(.Message { payload })
 }
 
+priv fn broken() -> Failed { .Invalid { why: "the server sent a broken message" } }
+
 priv fn size(text: str) -> u64 fails { Failed } {
-    let n = std.num.parse_u64(text) catch { std.Malformed { .. } => fail Failed.Invalid { why: "the server sent a broken message" }, std.Overflow {} => fail Failed.Invalid { why: "the answer is too large" } }
+    let n = std.num.parse_u64(text) catch { std.Malformed { .. } => fail broken(), std.Overflow {} => fail Failed.Invalid { why: "the answer is too large" } }
     if n > MAX_PAYLOAD { fail Failed.Invalid { why: "the answer is too large" } }
     n
 }
 
 priv fn line_end(bytes: Vec<u8>, start: u64) -> Option<u64> {
-    for i in start..bytes.len() {
-        if bytes[i] == '\n' && i > start && bytes[i - 1] == '\r' { return .Some(i - 1) }
-    }
-    .None
+    let at = std.bytes.find(bytes, start, bytes.len(), "\r\n")
+    if at < bytes.len() { .Some(at) } else { .None }
 }
 
 /// Whether `text` names one subject: words without spaces or wildcards, joined by dots.

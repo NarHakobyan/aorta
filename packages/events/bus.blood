@@ -38,7 +38,7 @@ pub layer EventBus.Live: EventBus, EventHandlers needs { std.Log } {
     defer log_undelivered(waiting)
 
     fn send(e: Envelope) { waiting.with({ mut w => w.add(e) }) }
-    fn take_ready() -> Vec<Envelope> { waiting.with({ mut w => std.mem.replace(mut w.ready, []) }) }
+    fn take_ready() -> Vec<Envelope> { waiting.with({ mut w => std.mem.take(mut w.ready) }) }
     fn handle(_e: Envelope) {}
 }
 
@@ -52,7 +52,7 @@ pub layer EventBus.Transactional: sql.Db, EventBus, EventHandlers needs { sql.Db
     defer log_undelivered(waiting)
 
     fn send(e: Envelope) { waiting.with({ mut w => w.add(e) }) }
-    fn take_ready() -> Vec<Envelope> { waiting.with({ mut w => std.mem.replace(mut w.ready, []) }) }
+    fn take_ready() -> Vec<Envelope> { waiting.with({ mut w => std.mem.take(mut w.ready) }) }
     fn handle(_e: Envelope) {}
 
     fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
@@ -86,7 +86,8 @@ priv fn Waiting.add(mut w: Waiting, e: Envelope) {
 }
 
 priv fn Waiting.committed(mut w: Waiting, id: u64) {
-    if w.closed(id) is .Some(found) { for e in found.events { w.ready.push(e.clone()) } }
+    let .Some(found) = w.closed(id) else { return }
+    w.ready.append_move(move found.events)
 }
 
 priv fn Waiting.rolled_back(mut w: Waiting, id: u64) { let _ = w.closed(id) }
@@ -115,7 +116,7 @@ priv fn Waiting.moved_savepoint(mut w: Waiting, tx: u64, op: sql.SavepointOp, se
 /// Takes out the transaction `id`. Others stay open.
 priv fn Waiting.closed(mut w: Waiting, id: u64) -> Option<OpenTransaction> {
     let at = w.open.find_index({ t => t.id == id }) ?? return .None
-    (try w.open.remove(at)).ok()
+    w.open.try_remove(at)
 }
 
 /// Publishes `event`. Its handlers run at the next [[deliver]] after the transaction it's published in commits.
@@ -139,7 +140,7 @@ pub fn deliver() needs { EventBus, EventHandlers, std.Log } {
 
 /// Only names, because an event can hold anything.
 priv fn log_undelivered(waiting: std.sync.Mutex<Waiting>) needs { std.Log } {
-    for e in waiting.with({ mut w => std.mem.replace(mut w.ready, []) }) {
+    for e in waiting.with({ mut w => std.mem.take(mut w.ready) }) {
         std.Log.error("event never delivered: call aorta.events.deliver()", [.Str("event", e.name)])
     }
 }

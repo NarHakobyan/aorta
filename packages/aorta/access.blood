@@ -69,17 +69,15 @@ pub fn aorta.internal.with_roles(move rules: AccessRules, operation: str, roles:
 
 /// Appends the rules of a mounted controller.
 pub fn aorta.internal.with_mounted(move rules: AccessRules, mounted_rules: AccessRules) -> AccessRules {
-    let out = rules
-    for r in mounted_rules.routes { out.routes.push(r.clone()) }
-    out
+    rules.routes.append_cloned(mounted_rules.routes)
+    rules
 }
 
 priv fn role_names(roles: str) -> Vec<str> { [name.trim() for name in roles.split(",")] }
 
 priv fn with_rule(move rules: AccessRules, operation: str, move rule: Rule) -> AccessRules {
-    let out = rules
-    out.routes.push(RouteRule { operation: operation.clone(), rule })
-    out
+    rules.routes.push(RouteRule { operation: operation.clone(), rule })
+    rules
 }
 
 /// Deriver behind [[Guarded]].
@@ -89,29 +87,19 @@ pub fn derive_guarded(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.met
         fail std.meta.Refused { field: "", reason: "@derive(aorta.Guarded) goes on a controller, which is a service" }
     }
     let b = std.meta.builder(s)
-    let controller = std.meta.str_lit(mut b, info.name)
-    let rules = call_expr(mut b, std.meta.declared_use(s, "aorta.internal.no_rules")?, [lent(controller)])
+    let no_rules = std.meta.declared_use(s, "aorta.internal.no_rules")?
+    let with_public = std.meta.declared_use(s, "aorta.internal.with_public")?
+    let with_signed_in = std.meta.declared_use(s, "aorta.internal.with_signed_in")?
+    let with_roles = std.meta.declared_use(s, "aorta.internal.with_roles")?
+    let with_mounted = std.meta.declared_use(s, "aorta.internal.with_mounted")?
+    let rules: std.meta.Expr = quote { $no_rules($(info.name)) }
     for op in ops {
         let operation = std.meta.str_lit(mut b, op.sig.name)
-        match written_rule(s, op)? {
-            .Public => {
-                let with_public = std.meta.declared_use(s, "aorta.internal.with_public")?
-                rules = call_expr(mut b, with_public, [owned(rules), lent(operation)])
-            }
-            .SignedIn => {
-                let with_signed_in = std.meta.declared_use(s, "aorta.internal.with_signed_in")?
-                rules = call_expr(mut b, with_signed_in, [owned(rules), lent(operation)])
-            }
-            .Roles { any } => {
-                let with_roles = std.meta.declared_use(s, "aorta.internal.with_roles")?
-                let names = std.meta.str_lit(mut b, any)
-                rules = call_expr(mut b, with_roles, [owned(rules), lent(operation), lent(names)])
-            }
-            .Mounted { source } => {
-                let with_mounted = std.meta.declared_use(s, "aorta.internal.with_mounted")?
-                let mounted_rules = call_expr(mut b, source, [])
-                rules = call_expr(mut b, with_mounted, [owned(rules), lent(mounted_rules)])
-            }
+        rules = match written_rule(s, op)? {
+            .Public => quote { $with_public(move $rules, $operation) }
+            .SignedIn => quote { $with_signed_in(move $rules, $operation) }
+            .Roles { any } => quote { $with_roles(move $rules, $operation, $any) }
+            .Mounted { source } => quote { $with_mounted(move $rules, $source()) }
         }
     }
     let rules_ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "aorta.AccessRules")?)
@@ -177,13 +165,11 @@ priv fn written_source(s: std.meta.Schema, op: std.meta.OpSig, args: Vec<std.met
     }
     let source_path = std.meta.def_info(s, source).path
     for p in op.sig.params {
-        if s.types[p.ty.id] is .Named { args: tables, .. } {
-            for table in tables {
-                if s.types[table.id] is .Named { def, .. } {
-                    let table_path = std.meta.def_info(s, def).path
-                    if table_path.ends_with(".Http.Routes") && table_path.replace(".Http.Routes", ".access_rules") == source_path { return source }
-                }
-            }
+        let .Named { args: tables, .. } = s.types[p.ty.id] else { continue }
+        for table in tables {
+            let .Named { def, .. } = s.types[table.id] else { continue }
+            let table_path = std.meta.def_info(s, def).path
+            if table_path.ends_with(".Http.Routes") && table_path.replace(".Http.Routes", ".access_rules") == source_path { return source }
         }
     }
     fail refused(op, "$source_path aren't the rules of the mounted controller")
@@ -191,10 +177,6 @@ priv fn written_source(s: std.meta.Schema, op: std.meta.OpSig, args: Vec<std.met
 
 priv fn refused(op: std.meta.OpSig, reason: str) -> std.meta.Refused {
     std.meta.Refused { field: op.sig.name.clone(), reason: reason.clone() }
-}
-
-priv fn call_expr(mut b: std.meta.Builder, callee: std.meta.Def, args: Vec<std.meta.CallArg>) -> std.meta.Expr {
-    std.meta.push_expr(mut b, .Call { callee, type_args: [], has_member: false, member: "", args: args.clone() })
 }
 
 priv fn owned(value: std.meta.Expr) -> std.meta.CallArg { std.meta.CallArg { convention: .Move, value } }

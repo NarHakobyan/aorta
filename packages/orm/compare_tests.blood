@@ -49,9 +49,9 @@ priv struct Step {
     loses: bool = false,
 }
 
-priv fn at(tables: Vec<Table>, table: str) -> u64 { for i in 0..tables.len() { if tables[i].name == table { return i } } else { 0 } }
+priv fn at(tables: Vec<Table>, table: str) -> u64 { place_of(tables, table) ?? 0 }
 
-priv fn col(tables: Vec<Table>, table: str, column: str) -> u64 { for i in 0..tables[at(tables, table)].columns.len() { if tables[at(tables, table)].columns[i].name == column { return i } } else { 0 } }
+priv fn col(tables: Vec<Table>, table: str, column: str) -> u64 { tables[at(tables, table)].columns.find_index({ c => c.name == column }) ?? 0 }
 
 priv fn edit_column(mut all: Vec<Table>, table: str, column: str, f: (mut TableColumn) -> () from { f }) {
     let t = at(all, table)
@@ -68,9 +68,9 @@ priv fn rename_column(mut all: Vec<Table>, table: str, from: str, to: str) {
         c.name = to.clone()
         c.was = from.clone()
     } })
-    for rule in mut all[t].uniques { for i in 0..rule.columns.len() { if rule.columns[i] == from { rule.columns[i] = to.clone() } } }
-    for rule in mut all[t].indexes { for i in 0..rule.columns.len() { if rule.columns[i] == from { rule.columns[i] = to.clone() } } }
-    for link in mut all[t].links { for i in 0..link.columns.len() { if link.columns[i] == from { link.columns[i] = to.clone() } } }
+    for rule in mut all[t].uniques { rule.columns = with_name(rule.columns, from, to) }
+    for rule in mut all[t].indexes { rule.columns = with_name(rule.columns, from, to) }
+    for link in mut all[t].links { link.columns = with_name(link.columns, from, to) }
 }
 
 priv fn steps() -> Vec<Step> {
@@ -151,15 +151,22 @@ priv fn steps() -> Vec<Step> {
 
 test "every kind of change can be generated, run, undone and run again" {
     provide { std.sys.Host } {
+        // The first migration is the same for every change.
+        let start = TestDatabase.open()?
+        defer start.close()?
+        let first = provide { sql.pg.Pooled(start.pool) } {
+            let made = next([], tables(), "first")?
+            assert migrate([made.clone()])? == 1
+            let same = compare(tables(), [made.clone()])?
+            assert same.is_empty() && same.left_alone.is_empty()
+            made
+        }
         for with_rows in [false, true] {
             for step in steps() {
                 let db = TestDatabase.open()?
                 defer db.close()?
                 provide { sql.pg.Pooled(db.pool) } {
-                    let first = next([], tables(), "first")?
                     assert migrate([first.clone()])? == 1
-                    let same = compare(tables(), [first.clone()])?
-                    assert same.is_empty() && same.left_alone.is_empty()
                     if with_rows { sql.exec_script(ROWS)? }
                     let before = shape(db.schema)?
                     let wanted = tables()

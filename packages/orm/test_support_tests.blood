@@ -3,27 +3,24 @@ namespace aorta.orm
 // What the tests share: a schema of their own in a real PostgreSQL, and the entities they use.
 
 /// Gone when the test ends. Needs `TEST_DATABASE_URL`, which `sh scripts/test.sh` sets.
-linear struct TestDatabase { pool: sql.pg.Pool, url: str, schema: str }
+linear struct TestDatabase { pool: sql.pg.Pool, schema: str }
 
 fn TestDatabase.open() -> TestDatabase needs { std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error, pg.Error, std.os.Errno, std.NotFound } {
     let url = std.sys.Env.var("TEST_DATABASE_URL") ?? fail std.NotFound {}
     let schema = "test_${aorta.Id.new()?.text().replace("-", "")}"
-    script_at(url, "CREATE SCHEMA $schema")?
     let config = sql.pg.PoolConfig.from_pg(pg.Config.from_url(url)?)
+    // PostgreSQL finds the schema here once it's there.
     config.pg.options = "-c search_path=$schema"
-    TestDatabase { pool: sql.pg.Pool.open(config)?, url, schema }
+    let pool = sql.pg.Pool.open(config)?
+    errdefer pool.close()
+    provide { sql.pg.Pooled(pool) } { sql.exec_script("CREATE SCHEMA $schema")? }
+    TestDatabase { pool, schema }
 }
 
 fn TestDatabase.close(move db: TestDatabase) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error } {
-    let TestDatabase { pool, url, schema } = move db
-    pool.close()
-    script_at(url, "DROP SCHEMA $schema CASCADE")?
-}
-
-priv fn script_at(url: str, script: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error } {
-    let pool = sql.pg.Pool.open_url(url)?
+    let TestDatabase { pool, schema } = move db
     defer pool.close()
-    provide { sql.pg.Pooled(pool) } { sql.exec_script(script)? }
+    provide { sql.pg.Pooled(pool) } { sql.exec_script("DROP SCHEMA $schema CASCADE")? }
 }
 
 @derive(Column, Copy, Eq, Show)

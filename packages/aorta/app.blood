@@ -24,32 +24,20 @@ pub struct Call {
 }
 
 /// Who and what this call is about, to provide as [[RequestScope]].
-pub fn Call.scope(c: Call) -> Scope { Scope { user: c.scope.user.clone(), language: c.scope.language.clone() } }
+pub fn Call.scope(c: Call) -> Scope { c.scope.clone() }
 
 /// Runs the provided `http.App` for this call.
 pub fn Call.run(mut c: Call) needs { http.App, Refusals } {
-    let request = std.mem.replace(mut c.request, Option<http.Request>.None)
-    let builder = std.mem.replace(mut c.builder, Option<http.RouterBuilder>.None)
-    match move request {
-        .Some(found) => {
-            let req = move found
-            let res = http.App.handle(mut req)
-            // A handler may have recovered from the refusal it noted, so the status has to agree.
-            if Refusals.last() is .Some(reason) {
-                if reason.status == res.status { res = explained(reason) }
-            }
-            c.answer = .Some(res)
-            c.request = .Some(move req)
-        }
-        .None => {}
+    if c.request.take() is .Some(req) {
+        let res = http.App.handle(mut req)
+        // A handler may have recovered from the refusal it noted, so the status has to agree.
+        if Refusals.last() is .Some(reason) && reason.status == res.status { res = explained(reason) }
+        c.answer = .Some(res)
+        c.request = .Some(move req)
     }
-    match move builder {
-        .Some(found) => {
-            let b = move found
-            c.conflict = (try http.App.routes(mut b)).err()
-            c.builder = .Some(move b)
-        }
-        .None => {}
+    if c.builder.take() is .Some(b) {
+        c.conflict = (try http.App.routes(mut b)).err()
+        c.builder = .Some(move b)
     }
 }
 
@@ -66,7 +54,7 @@ priv fn learn_routes(guards: Guards) -> Vec<Route> needs { App } fails { GuardEr
     let call = Call { builder: .Some(http.RouterBuilder.new()), request: .None, scope: Scope { user: .None, language: .None }, answer: .None, conflict: .None }
     App.run(mut call)
     if call.conflict is .Some(conflict) { fail conflict.clone() }
-    let built = std.mem.replace(mut call.builder, Option<http.RouterBuilder>.None) ?? http.RouterBuilder.new()
+    let built = call.builder.take() ?? http.RouterBuilder.new()
     let router = built.compile()?
     let routes: Vec<Route> = []
     for endpoint in guards.endpoints {
@@ -88,10 +76,7 @@ priv fn route_id(router: http.Router, endpoint: http.EndpointContract) -> Option
     let spans: [http.ParamSpan; 16] = [http.ParamSpan { off: 0, len: 0 }; 16]
     let .Found { index, .. } = router.match_bytes(endpoint.method, std.bytes.of_str(endpoint.path), mut spans) else { return .None }
     let id = index.to_u32()
-    match router.route_pattern(id) {
-        .Some(path) => if path == endpoint.path { .Some(id) } else { .None }
-        .None => .None
-    }
+    if router.route_pattern(id) is .Some(path) && path == endpoint.path { .Some(id) } else { .None }
 }
 
 /// Answers `req` and records it in the access log.
@@ -132,11 +117,8 @@ priv fn run_request(mut req: http.Request, move scope: Scope) -> http.Response n
     let emptied = http.Request.from_wire(req.wire(), std.bytes.Bytes.new())
     let call = Call { builder: .None, request: .Some(std.mem.replace(mut req, move emptied)), scope, answer: .None, conflict: .None }
     App.run(mut call)
-    match move std.mem.replace(mut call.request, Option<http.Request>.None) {
-        .Some(given_back) => { req = move given_back }
-        .None => {}
-    }
-    with_field_errors(std.mem.replace(mut call.answer, Option<http.Response>.None) ?? http.Response.status_problem(500))
+    if call.request.take() is .Some(given_back) { req = move given_back }
+    with_field_errors(call.answer.take() ?? http.Response.status_problem(500))
 }
 
 /// The server's side of the application, on the thread that reads and writes connections. Every

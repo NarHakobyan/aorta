@@ -76,9 +76,7 @@ fn failing(name: str) -> (u64, Vec<str>) needs { std.sys.Clock } {
             deliver()
         }
     }
-    let said = logged(buffer)
-    buffer.close()
-    (lines_of(move lines).len(), said)
+    (lines_of(move lines).len(), logged(move buffer))
 }
 
 test "a handler that fails is logged with its error, and the others still run" {
@@ -100,8 +98,7 @@ test "an event that can't be read is logged, without what it says" {
         provide { std.Log.Null, log.Ring(buffer) } {
             provide { Diary.Kept(lines), EventBus.Live, NeighbourModule } { EventHandlers.handle(Envelope { name: Event.event_name<Planted>(), body: "secret" }) }
         }
-        assert logged(buffer) == ["event handler skipped: the event can't be read handler=Neighbour.planted event=aorta.events.Planted"]
+        assert logged(move buffer) == ["event handler skipped: the event can't be read handler=Neighbour.planted event=aorta.events.Planted"]
         assert lines_of(move lines) == []
-        buffer.close()
     }
 }

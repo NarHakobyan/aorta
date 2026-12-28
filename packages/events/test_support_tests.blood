@@ -42,7 +42,8 @@ fn text_of(e: Envelope) -> str {
 }
 
 /// What was logged: each message and its fields.
-fn logged(buffer: log.Ring.Buffer) -> Vec<str> {
+fn logged(move buffer: log.Ring.Buffer) -> Vec<str> {
+    defer buffer.close()
     let out: Vec<str> = []
     for r in buffer.snapshot() {
         let line = r.msg.clone()

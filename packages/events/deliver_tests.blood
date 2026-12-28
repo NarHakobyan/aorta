@@ -27,9 +27,7 @@ fn walked(last: u64) -> (u64, Vec<str>) needs { std.sys.Clock } {
             deliver()
         }
     }
-    let said = logged(buffer)
-    buffer.close()
-    (lines_of(move lines).len(), said)
+    (lines_of(move lines).len(), logged(move buffer))
 }
 
 test "handlers can publish, and what they publish is delivered too" {
@@ -49,8 +47,7 @@ test "an event that nobody delivers is logged by name, without what it says" {
         provide { std.Log.Null, log.Ring(buffer) } {
             provide { EventBus.Live } { publish(Noted { text: "secret" }) }
         }
-        assert logged(buffer) == ["event never delivered: call aorta.events.deliver() event=Noted"]
-        buffer.close()
+        assert logged(move buffer) == ["event never delivered: call aorta.events.deliver() event=Noted"]
     }
 }
 
@@ -63,8 +60,7 @@ test "an event without a handler is no error" {
                 deliver()
             }
         }
-        assert logged(buffer) == []
-        buffer.close()
+        assert logged(move buffer) == []
     }
 }
 
@@ -144,10 +140,8 @@ test "an event handler can run a command, which publishes in turn" {
                 deliver()
             }
         }
-        let said = logged(buffer)
-        buffer.close()
         assert lines_of(move lines) == ["restocked 3"]
-        assert said == ["event handler failed handler=Restocking.sold event=aorta.events.Sold error=Error.Constraint"]
+        assert logged(move buffer) == ["event handler failed handler=Restocking.sold event=aorta.events.Sold error=Error.Constraint"]
     }
 }
 
@@ -165,8 +159,6 @@ test "only events of finished transactions count as never delivered" {
                 }) catch { Stopped {} => std.Log.error("stopped"), e => std.Log.error("$e") }
             }
         }
-        let said = logged(buffer)
-        buffer.close()
-        assert said == ["stopped", "event never delivered: call aorta.events.deliver() event=aorta.events.Sold"]
+        assert logged(move buffer) == ["stopped", "event never delivered: call aorta.events.deliver() event=aorta.events.Sold"]
     }
 }

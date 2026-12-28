@@ -1,10 +1,7 @@
 namespace aorta
 
 priv fn field(record: log.OwnedRecord, key: str) -> Option<log.OwnedValue> {
-    for f in record.fields {
-        if f.key == key { return .Some(f.value.clone()) }
-    }
-    .None
+    record.fields.find({ f => f.key == key }).map({ move f => f.value })
 }
 
 test "each request leaves one line in the access log, without its query string" {

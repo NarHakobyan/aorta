@@ -56,7 +56,7 @@ pub fn derive_event_handler(s: std.meta.Schema) -> std.meta.DerivePlan fails { s
         let nothing = std.meta.unit(mut b)
         steps.push(std.meta.match_expr(mut b, reading, [std.meta.arm(mut b, some, running), std.meta.arm(mut b, rest, nothing)]))
     }
-    let next = operation(mut b, handlers, "handle", envelope)
+    let next = std.meta.trait_call(mut b, handlers, "handle", [std.meta.read_arg(envelope)])
     let body = std.meta.block_tail(mut b, steps, next)
     let needs: Vec<std.meta.Ty> = [
         std.meta.named_ty(mut b, handlers),
@@ -73,42 +73,37 @@ priv fn event_of(s: std.meta.Schema, op: std.meta.OpSig) -> std.meta.Ty fails { 
     op.sig.params[0].ty
 }
 
-priv fn operation(mut b: std.meta.Builder, service: std.meta.Def, name: str, argument: std.meta.Expr) -> std.meta.Expr {
-    std.meta.push_expr(mut b, .Call { callee: service, type_args: [], has_member: true, member: name.clone(), args: [std.meta.read_arg(argument)] })
-}
-
 /// Runs `op` with the local `event`, and logs whatever it fails with.
 priv fn handled(s: std.meta.Schema, mut b: std.meta.Builder, op: std.meta.OpSig, label: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
     let event = std.meta.local(mut b, "event")
-    let call = operation(mut b, s.target, op.sig.name, event)
+    let call = std.meta.trait_call(mut b, s.target, op.sig.name, [std.meta.read_arg(event)])
     let errors = hidden_last(s, op)?
-    if errors.is_empty() { return call }
+    let last = errors.try_pop() ?? return call
     let arms: Vec<std.meta.MatchArm> = []
-    for i in 0..errors.len() {
-        let ty = std.meta.named_ty(mut b, errors[i])
-        // The last arm catches whatever is left, which is one type by then. The others have to name every field.
-        if i + 1 == errors.len() {
-            let error = std.meta.local(mut b, "error")
-            let rest = std.meta.bind_pat(mut b, "error")
-            arms.push(std.meta.arm(mut b, rest, reported(s, mut b, ty, label, error)?))
-            break
-        }
-        match std.meta.def_info(s, errors[i]).shape {
+    // Every type but the last has to name each of its fields.
+    for known in errors {
+        let ty = std.meta.named_ty(mut b, known)
+        match std.meta.def_info(s, known).shape {
             .Struct { fields, .. } => {
-                let (patterns, error) = rebuilt(mut b, errors[i], .None, fields)
-                let pattern = std.meta.push_pat(mut b, .Struct { ty: errors[i], fields: patterns })
+                let (patterns, error) = rebuilt(mut b, known, .None, fields)
+                let pattern = std.meta.push_pat(mut b, .Struct { ty: known, fields: patterns })
                 arms.push(std.meta.arm(mut b, pattern, reported(s, mut b, ty, label, error)?))
             }
             .Enum { variants, .. } => {
                 for v in variants {
-                    let (patterns, error) = rebuilt(mut b, errors[i], .Some(v.name.clone()), v.fields)
-                    let pattern = std.meta.push_pat(mut b, .Variant { ty: errors[i], variant: v.name.clone(), fields: patterns })
+                    let (patterns, error) = rebuilt(mut b, known, .Some(v.name.clone()), v.fields)
+                    let pattern = std.meta.push_pat(mut b, .Variant { ty: known, variant: v.name.clone(), fields: patterns })
                     arms.push(std.meta.arm(mut b, pattern, reported(s, mut b, ty, label, error)?))
                 }
             }
             _ => {}
         }
     }
+    // The last arm catches whatever is left, which is one type by then.
+    let last_ty = std.meta.named_ty(mut b, last)
+    let error = std.meta.local(mut b, "error")
+    let rest = std.meta.bind_pat(mut b, "error")
+    arms.push(std.meta.arm(mut b, rest, reported(s, mut b, last_ty, label, error)?))
     let running = std.meta.push_expr(mut b, .Propagate { value: call })
     std.meta.push_expr(mut b, .Try { body: running, arms, pass_on: false })
 }
@@ -132,7 +127,7 @@ priv fn hidden_last(s: std.meta.Schema, op: std.meta.OpSig) -> Vec<std.meta.Def>
         if private { hidden.push(error) } else { out.push(error) }
     }
     if hidden.len() > 1 { fail refused(op.sig.name, "it can fail with several types that have private fields. Turn all but one into an error of your own") }
-    for error in hidden { out.push(error) }
+    out.append_move(move hidden)
     out
 }
 

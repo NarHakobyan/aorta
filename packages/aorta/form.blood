@@ -25,33 +25,32 @@ priv const MAX_PARTS: u64 = 200
 /// is broken, and with 415 when the body is neither a form nor JSON.
 pub fn read_form<T: Input>(req: http.Request) -> Form<T> needs { Refusals } fails { Refused } {
     let kind = req.header("Content-Type") ?? ""
-    if std.text.ascii_lower_str(kind).starts_with("application/json") {
+    let media = std.text.ascii_lower_str(kind)
+    if media.starts_with("application/json") {
         let value = std.json.Value.parse_bytes(req.body_bytes()) catch { std.json.Bad { .. } => fail refuse(400, "error.malformedJson") }
-        return Form { value: checked<T>(whole(value, false))?, files: [] }
+        return Form { value: checked<T>(value, false)?, files: [] }
     }
-    if !std.text.ascii_lower_str(kind).starts_with("multipart/form-data") { fail refuse(415, "error.unsupportedMediaType") }
+    if !media.starts_with("multipart/form-data") { fail refuse(415, "error.unsupportedMediaType") }
     let .Some(parts) = parts_of(req.body_bytes(), boundary_of(kind)) else { fail refuse(400, "error.malformedForm") }
     let fields: Vec<(str, str)> = []
     let files: Vec<Upload> = []
-    for part in parts {
-        if part.filename is .Some(filename) {
-            files.push(Upload { field: part.name.clone(), filename: filename.clone(), content_type: part.content_type.clone(), bytes: part.bytes.clone() })
-        } else {
-            let text = std.bytes.to_str(part.bytes) catch { std.Malformed { .. } => fail refuse(400, "error.malformedForm") }
-            fields.push((part.name.clone(), text))
+    for part in move parts {
+        let Part { name, filename, content_type, bytes } = move part
+        match move filename {
+            .Some(filename) => files.push(Upload { field: name, filename, content_type, bytes })
+            .None => {
+                let text = std.bytes.to_str(bytes) catch { std.Malformed { .. } => fail refuse(400, "error.malformedForm") }
+                fields.push((name, text))
+            }
         }
     }
-    Form { value: checked<T>(whole(object_from(fields), true))?, files }
+    Form { value: checked<T>(object_from(fields), true)?, files }
 }
 
-priv fn checked<T: Input>(raw: Raw) -> T needs { Refusals } fails { Refused } {
-    let errors = no_errors()
-    match move T.read(raw, mut errors) {
-        .Some(value) => move value
-        .None => {
-            Refusals.note(Reason { status: 422, code: .None, errors: errors.found.clone() })
-            fail Refused { status: 422 }
-        }
+priv fn checked<T: Input>(move value: std.json.Value, spelled: bool) -> T needs { Refusals } fails { Refused } {
+    match move read_whole<T>(value, spelled) {
+        .Ok(found) => move found
+        .Err(errors) => fail refuse_fields(errors)
     }
 }
 
@@ -101,9 +100,9 @@ priv fn part_with(head: str, move bytes: Vec<u8>) -> Option<Part> {
     let filename: Option<str> = .None
     let content_type: str = "application/octet-stream"
     for line in head.split("\r\n") {
-        let colon = line.find(":") catch { NotFound {} => return .None }
-        let value = line[colon + 1..line.len()].trim()
-        match std.text.ascii_lower_str(line[0..colon].trim()) {
+        let header = std.text.split_once(line, ":") catch { NotFound {} => return .None }
+        let value = header.after.trim()
+        match std.text.ascii_lower_str(header.before.trim()) {
             "content-disposition" => {
                 if !std.text.ascii_lower_str(value).starts_with("form-data") { return .None }
                 name = parameter(value, "name")
@@ -135,9 +134,6 @@ priv fn parameter(header: str, name: str) -> Option<str> {
 }
 
 priv fn position(body: [u8], wanted: Vec<u8>, from_at: u64) -> Option<u64> {
-    if body.len() < wanted.len() { return .None }
-    for i in from_at..body.len() - wanted.len() + 1 {
-        if body[i] == wanted[0] && body[i..i + wanted.len()] == wanted.view_of() { return .Some(i) }
-    }
-    .None
+    let at = std.bytes.find(body, from_at, body.len(), wanted)
+    if at < body.len() { .Some(at) } else { .None }
 }

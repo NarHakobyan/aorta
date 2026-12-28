@@ -124,9 +124,7 @@ pub fn aorta.orm.internal.count<E: Entity>(rows: Vec<E>) -> u64 { rows.len() }
 pub fn aorta.orm.internal.nothing_wanted() -> sql.Query { sql.frag("") }
 
 /// For derived code: finds the rows of `R` whose `theirs` is the `mine` of one of `rows`.
-pub fn aorta.orm.internal.wanted<E: Entity, R: Entity>(rows: Vec<E>, mine: str, theirs: str, order: str) -> sql.Query { wanted_rows<E, R>(rows, mine, theirs, order) }
-
-priv fn wanted_rows<E: Entity, R: Entity>(rows: Vec<E>, mine: str, theirs: str, order: str) -> sql.Query {
+pub fn aorta.orm.internal.wanted<E: Entity, R: Entity>(rows: Vec<E>, mine: str, theirs: str, order: str) -> sql.Query {
     let keys: Vec<sql.Val> = []
     let seen: Set<str> = Set.new()
     for r in rows {
@@ -158,16 +156,11 @@ pub fn aorta.orm.internal.one_of<E: Entity, R: Entity + sql.Row + std.Clone>(row
     let others = read_rows<R>(found)?
     let places: Map<str, u64> = Map.new()
     for i in 0..others.len() { places.insert(std.text.show(Entity.value_of<R>(others[i], theirs)), i) }
-    [match places.lookup(std.text.show(E.value_of(r, mine))) { .Some(i) => .Some(others[i].clone()), .None => .None } for r in rows]
+    [places.lookup(std.text.show(E.value_of(r, mine))).map({ move i => others[i].clone() }) for r in rows]
 }
 
 /// For derived code.
-pub fn aorta.orm.internal.take_many<T: Entity + std.Storable>(mut groups: Vec<Vec<T>>, i: u64) -> Many<T> { Many { rows: .Some(std.mem.replace(mut groups[i], [])) } }
+pub fn aorta.orm.internal.take_many<T: Entity + std.Storable>(mut groups: Vec<Vec<T>>, i: u64) -> Many<T> { Many { rows: .Some(std.mem.take(mut groups[i])) } }
 
 /// For derived code.
-pub fn aorta.orm.internal.take_one<T: Entity + std.Storable>(mut found: Vec<Option<T>>, i: u64) -> One<T> {
-    match move std.mem.replace(mut found[i], .None) {
-        .Some(row) => One { row: .Some(.Some(Box.new(move row))) }
-        .None => One { row: .Some(.None) }
-    }
-}
+pub fn aorta.orm.internal.take_one<T: Entity + std.Storable>(mut found: Vec<Option<T>>, i: u64) -> One<T> { One { row: .Some(found[i].take().map({ move row => Box.new(move row) })) } }

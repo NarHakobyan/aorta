@@ -39,20 +39,24 @@ pub struct Output.Attrs {
 pub trait Output {}
 
 /// Describes `name`, replacing what was there.
-priv fn describe(mut types: Types, name: str, schema: std.json.Value) {
-    for i in 0..types.found.len() {
-        if types.found[i].0 == name {
-            types.found[i] = (name.clone(), schema.clone())
-            return
-        }
+priv fn describe(mut types: Types, name: str, schema: std.json.Value) { set_member(mut types.found, name, schema) }
+
+/// Sets `name` to `value`, at the end if it's new.
+priv fn set_member(mut members: Vec<(str, std.json.Value)>, name: str, value: std.json.Value) {
+    match members.find_index({ m => m.0 == name }) {
+        .Some(i) => { members[i].1 = value.clone() }
+        .None => members.push((name.clone(), value.clone()))
     }
-    types.found.push((name.clone(), schema.clone()))
 }
 
 /// A JSON object with these members, in this order.
-priv fn json_object(members: Vec<(str, std.json.Value)>) -> std.json.Value {
-    let keys: Vec<str> = [m.0.clone() for m in members]
-    let values: Vec<std.json.Value> = [m.1.clone() for m in members]
+priv fn json_object(move members: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let keys: Vec<str> = []
+    let values: Vec<std.json.Value> = []
+    for (key, value) in move members {
+        keys.push(key)
+        values.push(value)
+    }
     .Object { keys: move keys.items, values: move values.items }
 }
 
@@ -63,16 +67,16 @@ priv fn json_list(items: Vec<std.json.Value>) -> std.json.Value {
     .List { items: move all.items }
 }
 
+/// The schema `{"type": kind}`.
+priv fn typed(kind: str) -> std.json.Value { json_object([("type", json_text(kind))]) }
+
+/// The schema of text with a `format`.
+priv fn formatted(format: str) -> std.json.Value { json_object([("type", json_text("string")), ("format", json_text(format))]) }
+
 /// `object` with `name` set to `value`, at the end if it's new.
 priv fn with_member(object: std.json.Value, name: str, value: std.json.Value) -> std.json.Value {
     let members = members_of(object)
-    for i in 0..members.len() {
-        if members[i].0 == name {
-            members[i] = (name.clone(), value.clone())
-            return json_object(members)
-        }
-    }
-    members.push((name.clone(), value.clone()))
+    set_member(mut members, name, value)
     json_object(members)
 }
 
@@ -87,14 +91,14 @@ priv fn members_of(object: std.json.Value) -> Vec<(str, std.json.Value)> {
 
 priv fn reference(name: str) -> std.json.Value { json_object([("$$ref", json_text("#/components/schemas/$name"))]) }
 
-impl Schema for str { fn schema(mut _types: Types) -> std.json.Value { json_object([("type", json_text("string"))]) } }
-impl Schema for bool { fn schema(mut _types: Types) -> std.json.Value { json_object([("type", json_text("boolean"))]) } }
+impl Schema for str { fn schema(mut _types: Types) -> std.json.Value { typed("string") } }
+impl Schema for bool { fn schema(mut _types: Types) -> std.json.Value { typed("boolean") } }
 impl Schema for u64 { fn schema(mut _types: Types) -> std.json.Value { json_object([("type", json_text("integer")), ("minimum", std.json.Value.from_u64(0))]) } }
-impl Schema for i64 { fn schema(mut _types: Types) -> std.json.Value { json_object([("type", json_text("integer"))]) } }
-impl Schema for f64 { fn schema(mut _types: Types) -> std.json.Value { json_object([("type", json_text("number"))]) } }
-impl Schema for std.Uuid { fn schema(mut _types: Types) -> std.json.Value { json_object([("type", json_text("string")), ("format", json_text("uuid"))]) } }
-impl Schema for std.time.Date { fn schema(mut _types: Types) -> std.json.Value { json_object([("type", json_text("string")), ("format", json_text("date"))]) } }
-impl Schema for std.time.Timestamp { fn schema(mut _types: Types) -> std.json.Value { json_object([("type", json_text("string")), ("format", json_text("date-time"))]) } }
+impl Schema for i64 { fn schema(mut _types: Types) -> std.json.Value { typed("integer") } }
+impl Schema for f64 { fn schema(mut _types: Types) -> std.json.Value { typed("number") } }
+impl Schema for std.Uuid { fn schema(mut _types: Types) -> std.json.Value { formatted("uuid") } }
+impl Schema for std.time.Date { fn schema(mut _types: Types) -> std.json.Value { formatted("date") } }
+impl Schema for std.time.Timestamp { fn schema(mut _types: Types) -> std.json.Value { formatted("date-time") } }
 impl Schema for Id { fn schema(mut types: Types) -> std.json.Value { Schema.schema<std.Uuid>(mut types) } }
 
 impl<T: Schema> Schema for Option<T> {
@@ -112,7 +116,7 @@ impl<T: Schema> Schema for Map<str, T> {
 priv fn or_null(schema: std.json.Value) -> std.json.Value {
     match schema.get_view("type") {
         .Some(kind) => with_member(schema, "type", json_list([kind.to_owned(), json_text("null")]))
-        .None => json_object([("anyOf", json_list([schema.clone(), json_object([("type", json_text("null"))])]))])
+        .None => json_object([("anyOf", json_list([schema.clone(), typed("null")]))])
     }
 }
 
@@ -134,23 +138,23 @@ pub fn aorta.internal.rule_schema(base: std.json.Value, path: str, rule: str) ->
         if words.len() != 3 { continue }
         // `self >= 1`, or `1 <= self` the other way round.
         let turned = words[0] != "self" && words[0] != "self.len()"
-        let subject = if turned { words[2].clone() } else { words[0].clone() }
-        let number = if turned { words[0].clone() } else { words[2].clone() }
-        let sign: str = if !turned { words[1].clone() } else { match words[1] { "<=" => ">=", "<" => ">", ">=" => "<=", ">" => "<", _ => "" } }
+        let (subject, sign, number): (str, str, str) = if turned { (words[2].clone(), mirrored(words[1]), words[0].clone()) } else { (words[0].clone(), words[1].clone(), words[2].clone()) }
         let .Some(limit) = u64_of(number.replace("_", "")) else { continue }
-        let text = subject == "self.len()"
-        if subject != "self" && !text { continue }
+        let (least, most): (str, str) = match subject { "self" => ("minimum", "maximum"), "self.len()" => ("minLength", "maxLength"), _ => continue }
         let (key, value): (str, u64) = match sign {
-            ">=" => (if text { "minLength" } else { "minimum" }, limit)
-            ">" => (if text { "minLength" } else { "minimum" }, limit + 1)
-            "<=" => (if text { "maxLength" } else { "maximum" }, limit)
-            "<" => if limit == 0 { continue } else { (if text { "maxLength" } else { "maximum" }, limit - 1) }
+            ">=" => (least, limit)
+            ">" => (least, limit + 1)
+            "<=" => (most, limit)
+            "<" => if limit == 0 { continue } else { (most, limit - 1) }
             _ => continue
         }
         out = with_member(out, key, std.json.Value.from_u64(value))
     }
     out
 }
+
+/// The sign that says the same with its sides swapped, or empty.
+priv fn mirrored(sign: str) -> str { match sign { "<=" => ">=", "<" => ">", ">=" => "<=", ">" => "<", _ => "" } }
 
 /// Whether `name` hasn't been described yet. If so it's reserved, so that a type can contain itself.
 pub fn aorta.internal.is_new(mut types: Types, name: str) -> bool {
