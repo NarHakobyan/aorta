@@ -232,3 +232,34 @@ test "the file of a migration says if it runs outside a transaction" {
         "            \"\"\"\n        outside_transaction: true\n    }\n}\n",
     )
 }
+
+test "an index that couldn't be finished doesn't count as made" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let all = notes()
+            all.push(Migration {
+                version: 3,
+                name: "unique_notes",
+                up: "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS notes_once ON notes (body)",
+                down: "DROP INDEX CONCURRENTLY IF EXISTS notes_once",
+                outside_transaction: true,
+            })
+
+            let _ = migrate(notes())?
+            let _ = sql"INSERT INTO notes (id, body) VALUES (2, 'x')".exec()?
+
+            // The second try skips the broken index, because it exists.
+            assert (try migrate(all)) is .Err(.UniqueViolation)
+            assert (try migrate(all)) is .Err(.Constraint)
+            assert applied()? == [1, 2]
+
+            let _ = sql"DELETE FROM notes WHERE id = 2".exec()?
+            let _ = sql.exec("DROP INDEX notes_once", [])?
+            assert migrate(all)? == 1
+            assert applied()? == [1, 2, 3]
+        }
+    }
+}

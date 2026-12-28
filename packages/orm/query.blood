@@ -238,6 +238,8 @@ pub struct Query<E> {
     priv locking: sql.Query,
     /// Whether soft-deleted rows count too.
     priv deleted_too: bool,
+    /// Whether a relation's own query asks for what only the outer one can do.
+    priv misused: bool,
     priv relations: Vec<Loading>,
 }
 
@@ -253,6 +255,7 @@ pub fn Query.new<E: Entity>() -> Query<E> {
         skip: 0,
         locking: sql.frag(""),
         deleted_too: false,
+        misused: false,
         relations: [],
     }
 }
@@ -289,12 +292,15 @@ pub fn Query.with<E: Entity, R: Entity, F>(
 /// `.with_query(Post.r().comments, Comment.query().page(3, 0).with(Comment.r().author))`.
 ///
 /// A page counts for each row of `E`, so this loads three comments for every post. Nothing in the
-/// rows says that some were left out. Loading a relation again replaces what was asked before.
+/// rows says that some were left out. Loading a relation again replaces what was asked before. A
+/// relation's rows can't be locked: the query fails with `Usage` then.
 pub fn Query.with_query<E: Entity, R: Entity, F>(
     move q: Query<E>,
     relation: Rel<E, R, F>,
     which: Query<R>,
 ) -> Query<E> {
+    if which.misused || !which.locking.is_empty() { q.misused = true }
+
     q.relations.retain({ l => l.relation != relation.name })
     q.relations.push(Loading {
         relation: relation.name.clone(),
@@ -392,9 +398,10 @@ pub fn Query.excerpts<E: Entity, P: sql.Row>(q: Query<E>, _columns: Chosen<E, P>
 /// Hands all rows to `f`, at most `size` at a time, so that they're never in memory together:
 /// `Post.query().batches(500, { posts => .. })?`. Relations are loaded for each batch.
 ///
-/// All batches show the rows as they were at the start. They come from a cursor in a transaction of
-/// its own, or inside the one that's open, so this holds on to a connection until the end. What `f`
-/// does without a transaction needs another connection, and stays done if a later batch fails.
+/// All batches show the rows as they were at the start, but relations as they are when their batch
+/// is read. The rows come from a cursor in a transaction of its own, or inside the one that's open,
+/// so this holds on to a connection until the end. What `f` does without a transaction needs
+/// another connection, and stays done if a later batch fails.
 @inline
 pub fn Query.batches<T: Entity + sql.Row>(
     q: Query<T>,
@@ -424,7 +431,7 @@ pub fn aorta.orm.internal.open_cursor<E: Entity + sql.Row>(q: Query<E>, size: u6
     needs { sql.Db }
     fails { sql.Error }
 {
-    if size == 0 { fail sql.Error.Usage }
+    if size == 0 || q.misused { fail sql.Error.Usage }
     let rows = selecting(q, columns_of<E>(), window_of(q))
     let _ = sent(sql"DECLARE ${cursor(id)} CURSOR FOR $rows", .Exec, .In(id))?
 }
@@ -482,6 +489,7 @@ priv fn found_by<E: Entity + sql.Row>(q: Query<E>, window: sql.Query) -> Vec<E>
     needs { sql.Db }
     fails { sql.Error }
 {
+    if q.misused { fail sql.Error.Usage }
     with_relations(q, move selecting(q, columns_of<E>(), window).query_as<E>()?, .Auto)?
 }
 

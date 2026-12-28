@@ -271,6 +271,7 @@ let users = User.query()
 ```
 
 - **A page counts for each row.** This loads the three newest posts of every user, not three in total.
+- **These rows can't be locked.** A query with `lock` inside `with_query` fails with `Usage`.
 - **Nothing says that rows were left out.** A `Many` with some of its rows looks like one with all of them, and a `One` whose row was left out is `.Some(.None)`.
 
 #### Many rows
@@ -283,7 +284,7 @@ Post.query().with(Post.r().user).order(Post.c().created_at, .Asc).batches(500, {
 })?
 ```
 
-The rows come from a cursor in a transaction, so all batches show them as they were at the start. That holds on to a connection until the end, and what the block does itself uses another one, unless everything runs in a transaction already.
+The rows come from a cursor in a transaction, so all batches show them as they were at the start. Relations are read with each batch, so they can show newer changes, unless the whole thing runs in a transaction that is isolated from them. The cursor holds on to a connection until the end, and what the block does itself uses another one, unless everything runs in a transaction already.
 
 #### Only some columns
 
@@ -452,7 +453,7 @@ if !found.is_empty() {
 - **Renames are never guessed.** Mark the new name with `was: "old_name"`, or the old column is dropped and its values with it. `found.warnings` says what a migration could lose or fail on, also because something that no entity describes still uses an enum type that has to go.
 - **`found.left_alone`** lists what no entity describes, such as views, triggers, check rules, special indexes, columns the database computes, and tables without an entity. Nothing drops those, except that PostgreSQL drops check rules and indexes along with a column they're about.
 - **A rule keeps its name** when its column is renamed. If a new column later takes the old name with a rule of the same kind, the names collide and the migration fails without changing anything. Rename the old rule by hand first.
-- **Making an index without blocking writes** needs a migration of its own with `outside_transaction: true` and one statement, such as `CREATE INDEX CONCURRENTLY IF NOT EXISTS ..`. If it fails, PostgreSQL can leave a broken index behind, which has to be dropped before the next try.
+- **Making an index without blocking writes** needs a migration of its own with `outside_transaction: true` and one statement, such as `CREATE INDEX CONCURRENTLY IF NOT EXISTS ..`. If it fails, PostgreSQL leaves a broken index behind. The migration then keeps failing until someone drops that index.
 - **Undoing** brings a dropped column back without its values. If the table has rows, the column then allows `NULL`.
 
 Compare in a test too, so that nobody forgets a migration. [blood-server](https://github.com/NarHakobyan/blood-server) does, and has the command-line program.
@@ -491,15 +492,24 @@ This is for what applications on PostgreSQL commonly need, [not all of TypeORM](
 
 | TypeORM | What to do instead |
 |---|---|
-| Tracking changes, `cascade`, `orphanedRowAction` | [Write what changes](docs/adr/0003-entities-dont-track-changes.md), in one transaction. `on_delete` works in the database |
+| `save`, `preload` and `merge` with tracked changes, `cascade`, `orphanedRowAction` | [Write what changes](docs/adr/0003-entities-dont-track-changes.md), in one transaction. `on_delete` works in the database |
 | Subscribers and listeners such as `@BeforeInsert` | Do it where the row is written, or [publish an event](#events) |
 | Lazy and eager relations | Say `with` in the query |
 | `@TableInheritance`, `@ChildEntity` | An embedded struct for shared fields, or an entity of their own with a `One` |
 | `synchronize` | `compare` writes a migration, and someone reads it |
 | `@ManyToMany` without an entity for the join table | A join entity |
-| Joins, grouping, aggregates, `DISTINCT`, common table expressions | `sql".."`, which can answer entities, excerpts and reports |
+| Joins, grouping, `sum` and the like, `DISTINCT`, subqueries, common table expressions | `sql".."`, which can answer entities, excerpts and reports |
+| `ArrayContains`, `JsonContains` and other operators | A condition from `aorta.orm.raw(sql"..")` |
+| `findAndCount` | `all` and `count` |
+| `upsert` for several rows, `orIgnore` | One `upsert` for each in a transaction, or `sql".."` |
+| `clear`, `updateAll`, `deleteAll` | `sql".."`. A change or deletion without a condition is refused on purpose |
+| `orderBy` on the entity | `order` in each query, or on the `Many` |
+| `update: false`, `insert: false` | Nothing checks this. Only name such a column where it may be written |
+| Custom repositories | A service, such as `PostQueries` |
+| Query hints and time limits | `sql".."`, such as `SET LOCAL statement_timeout` |
 | `@ViewEntity`, `@VirtualColumn` | Make the view in a migration, and read it with `sql".."` into a report |
-| `@Check`, `@Exclusion`, special indexes, computed columns, comments, collations, deferrable foreign keys | A handwritten migration. `compare` doesn't touch them |
+| `@Check`, `@Exclusion`, special indexes, computed columns, comments, collations, deferrable foreign keys, names for rules | A handwritten migration. `compare` doesn't touch them |
+| `createForeignKeyConstraints: false` | Only `here` makes a foreign key. A relation with `there` alone has none |
 | Foreign keys of several columns, and relations to such a key | Give the entity an `id`, and a `unique_together` for the rest |
 | `select: false` | An excerpt without the column |
 | Isolation levels | `sql.pg.Pg.begin_with`, and `sql.InTx` with what it answers |

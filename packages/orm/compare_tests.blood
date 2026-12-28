@@ -692,12 +692,15 @@ test "what no entity can describe is left alone and listed" {
                 CREATE INDEX posts_unseen ON posts (views) WHERE views = 0;
                 CREATE INDEX posts_views_down ON posts (views DESC);
                 CREATE UNIQUE INDEX posts_one_unseen ON posts (user_id) WHERE views IS NULL;
+                CREATE INDEX posts_unfinished ON posts (slug, views);
                 ALTER TABLE posts ADD CONSTRAINT posts_views_positive CHECK (views >= 0);
                 CREATE FUNCTION nothing() RETURNS trigger LANGUAGE plpgsql AS $$$$ BEGIN RETURN NEW; END $$$$;
                 CREATE TRIGGER posts_nothing BEFORE INSERT ON posts FOR EACH ROW EXECUTE FUNCTION nothing();
                 ALTER TABLE posts ADD COLUMN search text GENERATED ALWAYS AS (lower(slug)) STORED;
                 ALTER TABLE posts ADD COLUMN number bigint GENERATED ALWAYS AS IDENTITY;
                 CREATE INDEX posts_by_search ON posts (search);
+                -- Last, because adding a column makes all indexes anew.
+                UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'posts_unfinished'::regclass;
                 """)?
 
             let found = compare(tables(), [])?
@@ -708,12 +711,13 @@ test "what no entity can describe is left alone and listed" {
                 "posts.search", "posts.number", "posts_by_search",
                 "forgotten", "popular",
                 "posts_slug_lower", "posts_unseen", "posts_views_down", "posts_one_unseen",
+                "posts_unfinished",
                 "posts_views_positive", "posts_nothing",
             ] {
                 assert found.left_alone.any({ l => l.contains(name) })
             }
 
-            assert found.left_alone.len() == 11
+            assert found.left_alone.len() == 12
         }
     }
 }

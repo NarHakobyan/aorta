@@ -10,7 +10,8 @@ pub struct Migration {
     pub down: str,
     /// Runs `up` and `down` without a transaction, which `CREATE INDEX CONCURRENTLY` needs. Each can
     /// only be one statement then. If the program stops before the migration is written down, the
-    /// next run repeats it, so say `IF NOT EXISTS` or `IF EXISTS`.
+    /// next run repeats it, so say `IF NOT EXISTS` or `IF EXISTS`. It fails with `Constraint` while
+    /// the schema has an index that couldn't be finished: drop that one first.
     pub outside_transaction: bool = false,
 }
 
@@ -44,7 +45,22 @@ priv fn run_alone(m: Migration) needs { sql.Db } fails { sql.Error } {
 
     // PostgreSQL refuses several statements here, before it runs any of them.
     let _ = sql.exec(m.up, [])?
+    if has_broken_index()? { fail sql.Error.Constraint }
     write_down([m.clone()])?
+}
+
+/// Whether making an index failed halfway. PostgreSQL leaves it there without using it, and
+/// `IF NOT EXISTS` then skips it as if it were done.
+priv fn has_broken_index() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT EXISTS (
+            SELECT 1
+            FROM pg_index i
+            JOIN pg_class x ON x.oid = i.indexrelid
+            JOIN pg_namespace n ON n.oid = x.relnamespace
+            WHERE n.nspname = current_schema() AND x.relkind = 'i' AND NOT i.indisvalid
+        )
+        """.scalar<bool>()?
 }
 
 /// Makes the table where Blood keeps the migrations that have run, if it isn't there. It has to be

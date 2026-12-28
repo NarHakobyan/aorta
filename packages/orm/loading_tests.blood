@@ -181,6 +181,30 @@ test "a relation's rows can be sorted by the rows they belong to" {
     }
 }
 
+test "the rows of a relation can't be locked" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+
+            let locked = Post.query().lock(.Update)
+            let users = User.query().with_query(User.r().posts, locked)
+            assert (try users.all()) is .Err(.Usage)
+            assert (try users.first()) is .Err(.Usage)
+            assert (try users.batches(5, { _ => () })) is .Err(.Usage)
+
+            // Nor deeper down.
+            let deep = Text.query().with_query(
+                Text.r().post,
+                Post.query().with_query(Post.r().author, User.query().lock(.Share)),
+            )
+            assert (try deep.all()) is .Err(.Usage)
+        }
+    }
+}
+
 test "loading a relation again replaces what was asked before" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?

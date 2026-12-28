@@ -20,6 +20,9 @@ pub fn Chosen.new<E: Entity, P: sql.Row>() -> Chosen<E, P> { Chosen { nothing: (
 ///
 /// `Post.query().excerpts(PostCard.c())` reads only these columns. The struct also implements
 /// `sql.Row`, so `sql"..."` can answer excerpts.
+///
+/// `address_city` means the field `city` of an embedded struct `address`. If `address` is a struct
+/// in a column of its own instead, such as JSON, this still compiles, and the query fails.
 @deriver(
     derive_excerpt,
     outputs: ["impl sql.Row for {T}", "fn {T}.c"],
