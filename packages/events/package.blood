@@ -1,0 +1,17 @@
+/// `aorta.events`: events that wait for the commit, and the handlers that react to them.
+Package {
+    name: "aorta.events"
+    version: "0.1.0"
+    caps: [.Clock]
+    test_caps: [.Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+    test_deps: [
+        Dep { name: "aorta", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+    ]
+}

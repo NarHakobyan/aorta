@@ -1,0 +1,25 @@
+// expect: ok: check
+namespace program
+
+@derive(std.Json, aorta.events.Event)
+struct PostCreated { id: u64 }
+
+@derive(std.Show)
+struct Hidden { priv why: str }
+
+@derive(aorta.events.EventHandler)
+service SearchIndex {
+    fn post_created(e: PostCreated) fails { Hidden, sql.Error, std.os.Errno, aorta.Refused }
+    fn post_created_too(e: PostCreated)
+}
+
+fn create() needs { sql.Db, aorta.events.EventBus } fails { sql.Error } {
+    sql.tx_write({ mut tx => provide { sql.InTx(tx.id()) } { aorta.events.publish(PostCreated { id: 1 }) } })?
+}
+
+fn all() needs { sql.Db, SearchIndex, std.Log } fails { sql.Error } {
+    provide { aorta.events.EventBus.Transactional, SearchIndex.Handler } {
+        create()?
+        aorta.events.deliver()
+    }
+}

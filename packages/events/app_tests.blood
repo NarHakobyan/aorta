@@ -1,0 +1,68 @@
+namespace aorta.events
+
+// Events in a whole application, wired as the README says.
+
+@derive(std.Json, Event, Copy, Eq, Show)
+struct Ordered { number: u64 }
+
+@derive(http.Api, aorta.Guarded)
+service Shop {
+    @http.post(path: "/orders/{number}", status: 201)
+    @aorta.public
+    fn order(number: u64) -> str fails { aorta.Refused }
+}
+
+layer Shop.Live: Shop needs { sql.Db, EventBus, aorta.Refusals } {
+    fn order(number: u64) -> str fails { aorta.Refused } {
+        sql.tx_write({ mut tx => provide { sql.InTx(tx.id()) } {
+            publish(Ordered { number })
+            if number == 0 { fail aorta.refuse(400, "error.noOrder") }
+        } }) catch { aorta.Refused { status } => fail aorta.Refused { status }, _ => fail aorta.refuse(500, "error.internal") }
+        "ordered $number"
+    }
+}
+
+@derive(EventHandler)
+service Stock { fn ordered(e: Ordered) fails { aorta.Refused } }
+
+layer Stock.Live: Stock needs { Diary, aorta.Refusals } {
+    fn ordered(e: Ordered) fails { aorta.Refused } {
+        Diary.add("packing ${e.number}")
+        fail aorta.refuse(409, "error.outOfStock")
+    }
+}
+
+bundle ShopModule = { Shop.Live, Shop.Http.App, Stock.Live, Stock.Handler }
+
+/// A layer here can't have a real database, because only tests may use the network.
+layer App.Shop(lines: std.sync.Shared<std.sync.Mutex<Vec<str>>>): aorta.App needs { std.Log } {
+    fn guards() -> aorta.Guards fails { aorta.GuardError } { aorta.Guards.new(Shop.Http.contract(), Shop.access_rules())? }
+    fn run(mut call: aorta.Call) {
+        provide { aorta.RequestScope(call.scope()), sql.Recorder(.Postgres), EventBus.Transactional, Diary.Kept(lines), ShopModule } {
+            call.run()
+            deliver()
+        }
+    }
+}
+
+layer Strangers: aorta.Authenticator {
+    fn authenticate(_req: http.Request) -> Option<aorta.User> fails { aorta.Unavailable } { .None }
+}
+
+fn status_of(path: str) -> str needs { aorta.App, aorta.Authenticator } {
+    try { "${aorta.call(http.TestReq.post(path))?.status}" } catch {
+        aorta.GuardError { route } => "no rule for $route"
+        e => "two routes are the same: $e"
+    }
+}
+
+test "handlers run before the response leaves, and can't change it" {
+    provide { std.Log.Null } {
+        let lines = no_lines()
+        provide { Strangers, App.Shop(lines) } {
+            assert status_of("/orders/7") == "201"
+            assert status_of("/orders/0") == "400"
+        }
+        assert lines_of(move lines) == ["packing 7"]
+    }
+}

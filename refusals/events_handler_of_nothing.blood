@@ -1,0 +1,5 @@
+// expect: SearchIndex handles no event
+namespace program
+
+@derive(aorta.events.EventHandler)
+service SearchIndex {}

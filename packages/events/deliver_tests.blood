@@ -1,0 +1,172 @@
+namespace aorta.events
+
+/// Publishes the next one until `last`.
+@derive(std.Json, Copy, Eq, Show)
+struct Step { number: u64, last: u64 }
+
+impl Event for Step { fn event_name() -> str { "Step" } }
+
+layer TakesSteps: EventHandlers needs { EventHandlers, EventBus, Diary } {
+    fn handle(e: Envelope) {
+        if e.name == "Step" {
+            let step = std.json.decode<Step>(e.body) ?? Step { number: 0, last: 0 }
+            Diary.add("${step.number}")
+            if step.number < step.last { publish(Step { number: step.number + 1, last: step.last }) }
+        }
+        EventHandlers.handle(e)
+    }
+}
+
+/// How many steps were delivered, and what was logged.
+fn walked(last: u64) -> (u64, Vec<str>) needs { std.sys.Clock } {
+    let lines = no_lines()
+    let buffer = log.Ring.Buffer.new(8)
+    provide { std.Log.Null, log.Ring(buffer) } {
+        provide { Diary.Kept(lines), EventBus.Live, TakesSteps } {
+            publish(Step { number: 1, last })
+            deliver()
+        }
+    }
+    let said = logged(buffer)
+    buffer.close()
+    (lines_of(move lines).len(), said)
+}
+
+test "handlers can publish, and what they publish is delivered too" {
+    provide { std.sys.Clock.Fixed } { assert walked(3) == (3, []) }
+}
+
+test "a chain of events ends after 16 steps, with one line in the log" {
+    provide { std.sys.Clock.Fixed } {
+        assert walked(16) == (16, [])
+        assert walked(17) == (16, ["event dropped: its chain is too long event=Step"])
+    }
+}
+
+test "an event that nobody delivers is logged by name, without what it says" {
+    provide { std.sys.Clock.Fixed } {
+        let buffer = log.Ring.Buffer.new(8)
+        provide { std.Log.Null, log.Ring(buffer) } {
+            provide { EventBus.Live } { publish(Noted { text: "secret" }) }
+        }
+        assert logged(buffer) == ["event never delivered: call aorta.events.deliver() event=Noted"]
+        buffer.close()
+    }
+}
+
+test "an event without a handler is no error" {
+    provide { std.sys.Clock.Fixed } {
+        let buffer = log.Ring.Buffer.new(8)
+        provide { std.Log.Null, log.Ring(buffer) } {
+            provide { EventBus.Live } {
+                publish(Noted { text: "a" })
+                deliver()
+            }
+        }
+        assert logged(buffer) == []
+        buffer.close()
+    }
+}
+
+/// Answers a note with another one, in a transaction of its own.
+layer Replies: EventHandlers needs { EventHandlers, EventBus, Diary, sql.Db } {
+    fn handle(e: Envelope) {
+        if text_of(e) == "question" {
+            sql.tx_write({ mut tx => provide { sql.InTx(tx.id()) } {
+                publish(Noted { text: "answer" })
+                deliver_nothing_yet()
+            } }) ?? Diary.add("failed")
+        }
+        EventHandlers.handle(e)
+    }
+}
+
+fn deliver_nothing_yet() needs { EventBus, Diary } { if !EventBus.take_ready().is_empty() { Diary.add("too early") } }
+
+test "a handler can have a transaction of its own" {
+    provide { std.sys.Host, std.Log.Null } {
+        let pool = test_pool()?
+        defer pool.close()
+        let lines = no_lines()
+        provide { Diary.Kept(lines), sql.pg.Pooled(pool), EventBus.Transactional, WritesDown, Replies } {
+            sql.tx_write({ mut tx => provide { sql.InTx(tx.id()) } { publish(Noted { text: "question" }) } }) ?? Diary.add("failed")
+            deliver()
+        }
+        assert lines_of(move lines) == ["heard question", "heard answer"]
+    }
+}
+
+@derive(std.Json, Event, Copy, Eq, Show)
+struct Sold { number: u64 }
+
+@derive(std.Json, Event, Copy, Eq, Show)
+struct Restocked { number: u64 }
+
+/// Commands, which know nothing about who calls them.
+service StockCommands { fn restock(number: u64) fails { sql.Error } }
+
+layer StockCommands.Live: StockCommands needs { sql.Db, EventBus } {
+    fn restock(number: u64) fails { sql.Error } {
+        sql.tx_write({ mut tx => provide { sql.InTx(tx.id()) } {
+            let _ = sql.exec("SELECT 1", [])?
+            publish(Restocked { number })
+            if number == 0 { fail sql.Error.Constraint }
+        } })?
+    }
+}
+
+/// When something is sold, order it again: what a saga does in NestJS.
+@derive(EventHandler)
+service Restocking {
+    fn sold(e: Sold) fails { sql.Error }
+    fn restocked(e: Restocked)
+}
+
+layer Restocking.Live: Restocking needs { StockCommands, Diary } {
+    fn sold(e: Sold) fails { sql.Error } { StockCommands.restock(e.number)? }
+    fn restocked(e: Restocked) { Diary.add("restocked ${e.number}") }
+}
+
+fn sell(number: u64) needs { sql.Db, EventBus } fails { sql.Error } {
+    sql.tx_write({ mut tx => provide { sql.InTx(tx.id()) } { publish(Sold { number }) } })?
+}
+
+test "an event handler can run a command, which publishes in turn" {
+    provide { std.sys.Host, std.Log.Null } {
+        let pool = test_pool()?
+        defer pool.close()
+        let lines = no_lines()
+        let buffer = log.Ring.Buffer.new(8)
+        provide { log.Ring(buffer) } {
+            provide { Diary.Kept(lines), sql.pg.Pooled(pool), EventBus.Transactional, StockCommands.Live, Restocking.Live, Restocking.Handler } {
+                sell(3) ?? Diary.add("failed")
+                sell(0) ?? Diary.add("failed")
+                deliver()
+            }
+        }
+        let said = logged(buffer)
+        buffer.close()
+        assert lines_of(move lines) == ["restocked 3"]
+        assert said == ["event handler failed handler=Restocking.sold event=aorta.events.Sold error=Error.Constraint"]
+    }
+}
+
+test "only events of finished transactions count as never delivered" {
+    provide { std.sys.Host, std.Log.Null } {
+        let pool = test_pool()?
+        defer pool.close()
+        let buffer = log.Ring.Buffer.new(8)
+        provide { log.Ring(buffer) } {
+            provide { sql.pg.Pooled(pool), EventBus.Transactional } {
+                sell(1) catch { e => std.Log.error("$e") }
+                sql.tx_write({ mut _tx =>
+                    publish(Noted { text: "rolled back" })
+                    fail Stopped {}
+                }) catch { Stopped {} => std.Log.error("stopped"), e => std.Log.error("$e") }
+            }
+        }
+        let said = logged(buffer)
+        buffer.close()
+        assert said == ["stopped", "event never delivered: call aorta.events.deliver() event=aorta.events.Sold"]
+    }
+}

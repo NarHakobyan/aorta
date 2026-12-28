@@ -1,0 +1,145 @@
+/// Takes published events to their event handlers.
+namespace aorta.events
+
+/// What takes published events to their event handlers. Publish through [[publish]].
+///
+/// A layer of your own, such as one that writes events to a table, also has to provide [[EventHandlers]] with a
+/// `handle` that does nothing: the layers of the event handlers go on top of it.
+pub service EventBus {
+    /// Takes an event that was just published.
+    fn send(e: Envelope)
+    /// Hands over the events that may be delivered now, and forgets them.
+    fn take_ready() -> Vec<Envelope>
+}
+
+/// Every event handler of the application. Each `@derive(aorta.events.EventHandler)` adds a layer.
+pub service EventHandlers {
+    /// Gives `e` to every handler that wants it.
+    fn handle(e: Envelope)
+}
+
+/// Events that can't be delivered yet, or haven't been.
+priv struct Waiting {
+    open: Vec<OpenTransaction>,
+    ready: Vec<Envelope>,
+}
+
+/// What was published in a transaction that hasn't ended.
+priv struct OpenTransaction {
+    id: u64,
+    events: Vec<Envelope>,
+    /// Savepoints that haven't ended, and how many events were published before each.
+    savepoints: Vec<(u64, u64)>,
+}
+
+/// Keeps events until [[deliver]]. For an application without a database.
+pub layer EventBus.Live: EventBus, EventHandlers needs { std.Log } {
+    let waiting: std.sync.Mutex<Waiting> = std.sync.Mutex.new(Waiting { open: [], ready: [] })
+    defer log_undelivered(waiting)
+
+    fn send(e: Envelope) { waiting.with({ mut w => w.add(e) }) }
+    fn take_ready() -> Vec<Envelope> { waiting.with({ mut w => std.mem.replace(mut w.ready, []) }) }
+    fn handle(_e: Envelope) {}
+}
+
+/// Holds the events of a transaction until it commits, and forgets them if it's rolled back.
+///
+/// It watches `sql.Db`, so provide it directly after the connection pool and before layers such as `sql.SlowLog`:
+/// `provide { sql.pg.Pooled(pool), aorta.events.EventBus.Transactional, .. }`. Above `sql.ReadOnly`, savepoints fail.
+/// It can't see a `BEGIN` or `SAVEPOINT` written as SQL.
+pub layer EventBus.Transactional: sql.Db, EventBus, EventHandlers needs { sql.Db, std.Log } {
+    let waiting: std.sync.Mutex<Waiting> = std.sync.Mutex.new(Waiting { open: [], ready: [] })
+    defer log_undelivered(waiting)
+
+    fn send(e: Envelope) { waiting.with({ mut w => w.add(e) }) }
+    fn take_ready() -> Vec<Envelope> { waiting.with({ mut w => std.mem.replace(mut w.ready, []) }) }
+    fn handle(_e: Envelope) {}
+
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        let id = sql.Db.begin(mode)?
+        waiting.with({ mut w => w.open.push(OpenTransaction { id, events: [], savepoints: [] }) })
+        id
+    }
+    fn commit(tx_id: u64) fails { sql.Error } {
+        sql.Db.commit(tx_id)?
+        waiting.with({ mut w => w.committed(tx_id) })
+    }
+    fn rollback(tx_id: u64) fails { sql.Error } {
+        waiting.with({ mut w => w.rolled_back(tx_id) })
+        sql.Db.rollback(tx_id)?
+    }
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } {
+        sql.Db.run_savepoint(tx_id, op, seq)?
+        waiting.with({ mut w => w.moved_savepoint(tx_id, op, seq) })
+    }
+
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } { sql.Db.run(tx, kind, s, params, stmt_id)? }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { sql.Db.run_batch(tx, ops)? }
+    fn exec_script(s: str) fails { sql.Error } { sql.Db.exec_script(s)? }
+}
+
+/// An event belongs to the transaction that was opened last, and is ready at once when none is open.
+priv fn Waiting.add(mut w: Waiting, e: Envelope) {
+    let count = w.open.len()
+    if count == 0 { w.ready.push(e.clone()) } else { w.open[count - 1].events.push(e.clone()) }
+}
+
+priv fn Waiting.committed(mut w: Waiting, id: u64) {
+    if w.closed(id) is .Some(found) { for e in found.events { w.ready.push(e.clone()) } }
+}
+
+priv fn Waiting.rolled_back(mut w: Waiting, id: u64) { let _ = w.closed(id) }
+
+/// Going back to a savepoint forgets what was published since. It stays open until it's released.
+priv fn Waiting.moved_savepoint(mut w: Waiting, tx: u64, op: sql.SavepointOp, seq: u64) {
+    let i = w.open.find_index({ t => t.id == tx }) ?? return
+    match op {
+        sql.SavepointOp.Save => {
+            let published = w.open[i].events.len()
+            w.open[i].savepoints.push((seq, published))
+        }
+        sql.SavepointOp.Rollback => {
+            let at = w.open[i].savepoints.find_index({ s => s.0 == seq }) ?? return
+            let published = w.open[i].savepoints[at].1
+            w.open[i].events.truncate(published)
+            w.open[i].savepoints.truncate(at + 1)
+        }
+        sql.SavepointOp.Release => {
+            let at = w.open[i].savepoints.find_index({ s => s.0 == seq }) ?? return
+            w.open[i].savepoints.truncate(at)
+        }
+    }
+}
+
+/// Takes out the transaction `id`. Others stay open.
+priv fn Waiting.closed(mut w: Waiting, id: u64) -> Option<OpenTransaction> {
+    let at = w.open.find_index({ t => t.id == id }) ?? return .None
+    (try w.open.remove(at)).ok()
+}
+
+/// Publishes `event`. Its handlers run at the next [[deliver]] after the transaction it's published in commits.
+pub fn publish<E: Event + std.Json>(event: E) needs { EventBus } {
+    EventBus.send(Envelope { name: Event.event_name<E>(), body: std.json.encode(event) })
+}
+
+/// How many events can follow from each other within one [[deliver]].
+pub const MAX_STEPS: u64 = 16
+
+/// Runs the event handlers of every event that is ready, and of the events they publish. Two that keep setting each
+/// other off would never end, so after [[MAX_STEPS]] rounds the rest is dropped and logged.
+pub fn deliver() needs { EventBus, EventHandlers, std.Log } {
+    for _ in 0..MAX_STEPS {
+        let ready = EventBus.take_ready()
+        if ready.is_empty() { return }
+        for e in ready { EventHandlers.handle(e) }
+    }
+    for e in EventBus.take_ready() { std.Log.error("event dropped: its chain is too long", [.Str("event", e.name)]) }
+}
+
+/// Only names, because an event can hold anything.
+priv fn log_undelivered(waiting: std.sync.Mutex<Waiting>) needs { std.Log } {
+    for e in waiting.with({ mut w => std.mem.replace(mut w.ready, []) }) {
+        std.Log.error("event never delivered: call aorta.events.deliver()", [.Str("event", e.name)])
+    }
+}

@@ -1,0 +1,5 @@
+// expect: no impl of `aorta.events.Event` for `u64`
+namespace program
+
+@derive(aorta.events.EventHandler)
+service SearchIndex { fn post_created(id: u64) }

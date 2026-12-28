@@ -1,0 +1,23 @@
+namespace aorta.events
+
+// What events usually carry: an id, texts, and sometimes a time.
+
+@derive(std.Json, Event, Copy, Eq, Show)
+struct PostCreated { post_id: aorta.Id }
+
+@derive(aorta.Output, Event, Eq, Show)
+struct PostScheduled { post_id: aorta.Id, at: std.time.Timestamp, title: str, subtitle: Option<str>, tags: Vec<str> }
+
+test "an event arrives exactly as it was published" {
+    provide { EventBus.Recorder } {
+        let post_id = aorta.Id.parse("0198f0a2-7c1b-7d3e-8f00-000000000001") ?? fail std.NotFound {}
+        publish(PostCreated { post_id })
+        assert recorded<PostCreated>()? == [PostCreated { post_id }]
+
+        // `aorta.Output` is read the way requests are, but without cleaning up texts.
+        let at = std.time.parse_rfc3339("2026-12-27T18:30:00.123456Z")?
+        let scheduled = PostScheduled { post_id, at, title: "  draft  ", subtitle: .Some(""), tags: [" a ", ""] }
+        publish(scheduled)
+        assert recorded<PostScheduled>()? == [scheduled]
+    }
+}

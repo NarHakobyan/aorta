@@ -1,0 +1,8 @@
+// expect: answers nothing
+namespace program
+
+@derive(std.Json, aorta.events.Event)
+struct PostCreated { id: u64 }
+
+@derive(aorta.events.EventHandler)
+service SearchIndex { fn post_created(e: PostCreated) -> u64 }

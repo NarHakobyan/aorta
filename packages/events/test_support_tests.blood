@@ -1,0 +1,64 @@
+namespace aorta.events
+
+// What the tests share: a real PostgreSQL, events, and a list of what happened.
+
+/// Needs `TEST_DATABASE_URL`, which `sh scripts/test.sh` sets.
+fn test_pool() -> sql.pg.Pool needs { std.sys.Env } fails { sql.Error, std.NotFound } {
+    let url = std.sys.Env.var("TEST_DATABASE_URL") ?? fail std.NotFound {}
+    sql.pg.Pool.open_url(url)?
+}
+
+@derive(std.Json, Eq, Show)
+struct Noted { text: str }
+
+impl Event for Noted { fn event_name() -> str { "Noted" } }
+
+fn no_lines() -> std.sync.Shared<std.sync.Mutex<Vec<str>>> { std.sync.Shared.new_mutex<Vec<str>>([]) }
+
+/// What happened, in order.
+fn lines_of(move lines: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> Vec<str> {
+    let out = std.sync.Shared.with_mutex(lines, { l => l.clone() })
+    std.sync.Shared.release_mutex(move lines)
+    out
+}
+
+service Diary { fn add(line: str) }
+
+layer Diary.Kept(lines: std.sync.Shared<std.sync.Mutex<Vec<str>>>): Diary {
+    fn add(line: str) { std.sync.Shared.with_mutex(lines, { mut l => l.push(line.clone()) }) }
+}
+
+/// Writes every event down. The layers that `@derive(EventHandler)` makes have the same shape.
+layer WritesDown: EventHandlers needs { EventHandlers, Diary } {
+    fn handle(e: Envelope) {
+        if e.name == "Noted" { Diary.add("heard ${text_of(e)}") }
+        EventHandlers.handle(e)
+    }
+}
+
+fn text_of(e: Envelope) -> str {
+    let noted = std.json.decode<Noted>(e.body) catch { std.json.Bad { .. } => return "nothing readable" }
+    noted.text
+}
+
+/// What was logged: each message and its fields.
+fn logged(buffer: log.Ring.Buffer) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in buffer.snapshot() {
+        let line = r.msg.clone()
+        for f in r.fields { line = "$line ${said(f)}" }
+        out.push(line)
+    }
+    out
+}
+
+fn said(f: log.OwnedField) -> str {
+    match f.value {
+        .Str(text) => "${f.key}=$text"
+        .Uint(number) => "${f.key}=$number"
+        _ => f.key.clone()
+    }
+}
+
+@derive(Copy, Eq, Show)
+struct Stopped {}

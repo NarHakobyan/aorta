@@ -1,0 +1,160 @@
+/// Event handlers, and the deriver that registers them.
+namespace aorta.events
+
+/// Makes a service an event handler. Each of its operations takes one event, and runs whenever that event is delivered.
+///
+///     @derive(aorta.events.EventHandler)
+///     pub service SearchIndex {
+///         fn post_created(e: PostCreated) fails { SearchFailed }
+///     }
+///
+///     pub bundle SearchModule = { SearchIndex.Live, SearchIndex.Handler }
+///
+/// The layer `SearchIndex.Handler` registers it. An operation that fails is logged, with its name and its error, and
+/// the event's other handlers still run. The order in which handlers run isn't promised.
+@deriver(
+    derive_event_handler,
+    outputs: ["layer {T}.Handler"],
+    uses: [EventHandlers, Envelope, std.Log, std.Option, aorta.events.internal.read, aorta.events.internal.failed],
+)
+pub trait EventHandler {}
+
+/// For derived code: the event in `e`, if it's an `E`.
+pub fn aorta.events.internal.read<E: Event + std.Json>(e: Envelope, handler: str) -> Option<E> needs { std.Log } {
+    if e.name != Event.event_name<E>() { return .None }
+    let found = try std.json.decode<E>(e.body)
+    if found.is_err() { std.Log.error("event handler skipped: the event can't be read", [.Str("handler", handler), .Str("event", e.name)]) }
+    found.ok()
+}
+
+/// For derived code: logs that `handler` failed.
+pub fn aorta.events.internal.failed<E: Show>(e: Envelope, handler: str, error: E) needs { std.Log } {
+    let why = "$error"
+    std.Log.error("event handler failed", [.Str("handler", handler), .Str("event", e.name), .Str("error", why)])
+}
+
+priv fn refused(at: str, reason: str) -> std.meta.Refused { std.meta.Refused { field: at.clone(), reason: reason.clone() } }
+
+/// Deriver behind [[EventHandler]].
+pub fn derive_event_handler(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Service { ops, .. } = info.shape else { fail refused("", "@derive(aorta.events.EventHandler) goes on a service") }
+    if ops.is_empty() { fail refused("", "${info.name} handles no event: give it an operation that takes one") }
+    let handlers = std.meta.declared_use(s, "aorta.events.EventHandlers")?
+    let read = std.meta.declared_use(s, "aorta.events.internal.read")?
+    let option = std.meta.declared_use(s, "std.Option")?
+    let b = std.meta.builder(s)
+    let envelope = std.meta.local(mut b, "e")
+    let steps: Vec<std.meta.Expr> = []
+    for op in ops {
+        let event = event_of(s, op)?
+        let label = std.meta.str_lit(mut b, "${info.name}.${op.sig.name}")
+        let reading: std.meta.Expr = quote { $read::<$event>($envelope, $label) }
+        let running = handled(s, mut b, op, label)?
+        let some = std.meta.push_pat(mut b, .Variant { ty: option, variant: "Some", fields: [std.meta.PatField { name: "value", pat: std.meta.bind_pat(mut b, "event") }] })
+        let rest = std.meta.wild_pat(mut b)
+        let nothing = std.meta.unit(mut b)
+        steps.push(std.meta.match_expr(mut b, reading, [std.meta.arm(mut b, some, running), std.meta.arm(mut b, rest, nothing)]))
+    }
+    let next = operation(mut b, handlers, "handle", envelope)
+    let body = std.meta.block_tail(mut b, steps, next)
+    let needs: Vec<std.meta.Ty> = [
+        std.meta.named_ty(mut b, handlers),
+        std.meta.named_ty(mut b, s.target),
+        std.meta.named_ty(mut b, std.meta.declared_use(s, "std.Log")?),
+    ]
+    std.meta.items(b, [.Layer { name: "${info.name}.Handler", params: [], needs, ops: [std.meta.ImplFn { name: "handle", overflow: .Default, body }], target: .Some(handlers) }])
+}
+
+/// The event that `op` takes.
+priv fn event_of(s: std.meta.Schema, op: std.meta.OpSig) -> std.meta.Ty fails { std.meta.Refused } {
+    if op.sig.params.len() != 1 || !std.meta.is_read(op.sig.params[0].convention) { fail refused(op.sig.name, "an event handler's operation takes one event, without `mut` or `move`") }
+    if !(std.meta.ty_node(s, op.sig.return_type) is .Unit) { fail refused(op.sig.name, "an event handler's operation answers nothing, because nobody waits for its answer") }
+    op.sig.params[0].ty
+}
+
+priv fn operation(mut b: std.meta.Builder, service: std.meta.Def, name: str, argument: std.meta.Expr) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Call { callee: service, type_args: [], has_member: true, member: name.clone(), args: [std.meta.read_arg(argument)] })
+}
+
+/// Runs `op` with the local `event`, and logs whatever it fails with.
+priv fn handled(s: std.meta.Schema, mut b: std.meta.Builder, op: std.meta.OpSig, label: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
+    let event = std.meta.local(mut b, "event")
+    let call = operation(mut b, s.target, op.sig.name, event)
+    let errors = hidden_last(s, op)?
+    if errors.is_empty() { return call }
+    let arms: Vec<std.meta.MatchArm> = []
+    for i in 0..errors.len() {
+        let ty = std.meta.named_ty(mut b, errors[i])
+        // The last arm catches whatever is left, which is one type by then. The others have to name every field.
+        if i + 1 == errors.len() {
+            let error = std.meta.local(mut b, "error")
+            let rest = std.meta.bind_pat(mut b, "error")
+            arms.push(std.meta.arm(mut b, rest, reported(s, mut b, ty, label, error)?))
+            break
+        }
+        match std.meta.def_info(s, errors[i]).shape {
+            .Struct { fields, .. } => {
+                let (patterns, error) = rebuilt(mut b, errors[i], .None, fields)
+                let pattern = std.meta.push_pat(mut b, .Struct { ty: errors[i], fields: patterns })
+                arms.push(std.meta.arm(mut b, pattern, reported(s, mut b, ty, label, error)?))
+            }
+            .Enum { variants, .. } => {
+                for v in variants {
+                    let (patterns, error) = rebuilt(mut b, errors[i], .Some(v.name.clone()), v.fields)
+                    let pattern = std.meta.push_pat(mut b, .Variant { ty: errors[i], variant: v.name.clone(), fields: patterns })
+                    arms.push(std.meta.arm(mut b, pattern, reported(s, mut b, ty, label, error)?))
+                }
+            }
+            _ => {}
+        }
+    }
+    let running = std.meta.push_expr(mut b, .Propagate { value: call })
+    std.meta.push_expr(mut b, .Try { body: running, arms, pass_on: false })
+}
+
+priv fn reported(s: std.meta.Schema, mut b: std.meta.Builder, ty: std.meta.Ty, label: std.meta.Expr, error: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
+    let failed = std.meta.declared_use(s, "aorta.events.internal.failed")?
+    let envelope = std.meta.local(mut b, "e")
+    quote { $failed::<$ty>($envelope, $label, $error) }
+}
+
+/// What `op` fails with. One with private fields goes last, because no pattern outside its namespace can match it.
+priv fn hidden_last(s: std.meta.Schema, op: std.meta.OpSig) -> Vec<std.meta.Def> fails { std.meta.Refused } {
+    let out: Vec<std.meta.Def> = []
+    let hidden: Vec<std.meta.Def> = []
+    for error in op.sig.fails {
+        let private = match std.meta.def_info(s, error).shape {
+            .Struct { fields, .. } => fields.any({ f => f.private })
+            .Enum { variants, .. } => variants.any({ v => v.private || v.fields.any({ f => f.private }) })
+            _ => true
+        }
+        if private { hidden.push(error) } else { out.push(error) }
+    }
+    if hidden.len() > 1 { fail refused(op.sig.name, "it can fail with several types that have private fields. Turn all but one into an error of your own") }
+    for error in hidden { out.push(error) }
+    out
+}
+
+/// A pattern for every field, and the error made of them again.
+priv fn rebuilt(mut b: std.meta.Builder, ty: std.meta.Def, variant: Option<str>, fields: Vec<std.meta.Field>) -> (Vec<std.meta.PatField>, std.meta.Expr) {
+    let patterns: Vec<std.meta.PatField> = []
+    let arguments: Vec<std.meta.CallArg> = []
+    let inits: Vec<std.meta.FieldInit> = []
+    for i in 0..fields.len() {
+        let bound = std.meta.numbered("error_", i)
+        let value = std.meta.local(mut b, bound)
+        patterns.push(std.meta.PatField { name: fields[i].name.clone(), pat: std.meta.bind_pat(mut b, bound) })
+        arguments.push(std.meta.CallArg { convention: .Move, value })
+        inits.push(std.meta.FieldInit { name: fields[i].name.clone(), value })
+    }
+    let node = if std.meta.is_positional(fields.view_of()) {
+        std.meta.ExprNode.Call { callee: ty, type_args: [], has_member: variant.is_some(), member: (variant ?? "").clone(), args: arguments }
+    } else {
+        match variant {
+            .Some(name) => std.meta.ExprNode.EnumInit { ty, type_args: [], variant: name.clone(), fields: inits }
+            .None => std.meta.ExprNode.StructInit { ty, type_args: [], fields: inits }
+        }
+    }
+    (patterns, std.meta.push_expr(mut b, node))
+}

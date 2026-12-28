@@ -1,0 +1,5 @@
+// expect: goes on a struct or an enum
+namespace program
+
+@derive(aorta.events.Event)
+service Posts { fn created() }

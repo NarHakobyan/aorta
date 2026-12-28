@@ -1,0 +1,7 @@
+// expect: no impl of `std.Json` for `program.PostCreated`
+namespace program
+
+@derive(aorta.events.Event)
+struct PostCreated { id: u64 }
+
+fn create() needs { aorta.events.EventBus } { aorta.events.publish(PostCreated { id: 1 }) }

@@ -1,0 +1,107 @@
+/// Another part of the application, with an event of the same name.
+namespace garden
+
+@derive(std.Json, aorta.events.Event, Copy, Eq, Show)
+struct Planted { bed: u64 }
+
+namespace aorta.events
+
+@derive(std.Json, Event, Eq, Show)
+struct Planted { name: str }
+
+@derive(std.Json, Event, Copy, Eq, Show)
+enum Weather { Rain { mm: u64 }, Sun }
+
+@derive(Eq, Show)
+struct Dry { days: u64, why: str }
+
+@derive(Eq, Show)
+enum Pest { Snail, Bird { name: str }, Both(u64, str) }
+
+@derive(EventHandler)
+service Gardener {
+    fn planted(e: Planted) fails { Dry, Pest, Stopped }
+    fn planted_elsewhere(e: garden.Planted)
+    fn weather(e: Weather) fails { Stopped }
+}
+
+layer Gardener.Live: Gardener needs { Diary } {
+    fn planted(e: Planted) fails { Dry, Pest, Stopped } {
+        Diary.add("planted ${e.name}")
+        match e.name {
+            "dry" => fail Dry { days: 3, why: "no rain" }
+            "snail" => fail Pest.Snail
+            "bird" => fail Pest.Bird { name: "crow" }
+            "both" => fail Pest.Both(2, "x")
+            "stop" => fail Stopped {}
+            _ => {}
+        }
+    }
+    fn planted_elsewhere(e: garden.Planted) { Diary.add("planted in bed ${e.bed}") }
+    fn weather(e: Weather) fails { Stopped } { Diary.add("$e") }
+}
+
+/// A second handler of the same event.
+@derive(EventHandler)
+service Neighbour { fn planted(e: Planted) }
+
+layer Neighbour.Live: Neighbour needs { Diary } {
+    fn planted(e: Planted) { Diary.add("saw ${e.name}") }
+}
+
+bundle GardenModule = { Gardener.Live, Gardener.Handler }
+bundle NeighbourModule = { Neighbour.Live, Neighbour.Handler }
+
+test "each event reaches every handler that takes it, and no other" {
+    provide { std.Log.Null } {
+        let lines = no_lines()
+        provide { Diary.Kept(lines), EventBus.Live, GardenModule, NeighbourModule } {
+            publish(Planted { name: "rose" })
+            publish(garden.Planted { bed: 7 })
+            publish(Weather.Rain { mm: 4 })
+            deliver()
+        }
+        let done = lines_of(move lines)
+        done.sort()
+        assert done == ["Weather.Rain { mm: 4 }", "planted in bed 7", "planted rose", "saw rose"]
+    }
+}
+
+fn failing(name: str) -> (u64, Vec<str>) needs { std.sys.Clock } {
+    let lines = no_lines()
+    let buffer = log.Ring.Buffer.new(8)
+    provide { std.Log.Null, log.Ring(buffer) } {
+        provide { Diary.Kept(lines), EventBus.Live, GardenModule, NeighbourModule } {
+            publish(Planted { name: name.clone() })
+            deliver()
+        }
+    }
+    let said = logged(buffer)
+    buffer.close()
+    (lines_of(move lines).len(), said)
+}
+
+test "a handler that fails is logged with its error, and the others still run" {
+    provide { std.sys.Clock.Fixed } {
+        let start = "event handler failed handler=Gardener.planted event=aorta.events.Planted error="
+        assert failing("rose") == (2, [])
+        assert failing("dry") == (2, ["${start}Dry { days: 3, why: no rain }"])
+        assert failing("snail") == (2, ["${start}Pest.Snail"])
+        assert failing("bird") == (2, ["${start}Pest.Bird { name: crow }"])
+        assert failing("both") == (2, ["${start}Pest.Both { 0: 2, 1: x }"])
+        assert failing("stop") == (2, ["${start}Stopped {}"])
+    }
+}
+
+test "an event that can't be read is logged, without what it says" {
+    provide { std.sys.Clock.Fixed } {
+        let buffer = log.Ring.Buffer.new(8)
+        let lines = no_lines()
+        provide { std.Log.Null, log.Ring(buffer) } {
+            provide { Diary.Kept(lines), EventBus.Live, NeighbourModule } { EventHandlers.handle(Envelope { name: Event.event_name<Planted>(), body: "secret" }) }
+        }
+        assert logged(buffer) == ["event handler skipped: the event can't be read handler=Neighbour.planted event=aorta.events.Planted"]
+        assert lines_of(move lines) == []
+        buffer.close()
+    }
+}

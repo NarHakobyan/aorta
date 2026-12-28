@@ -1,0 +1,7 @@
+// expect: this call needs `aorta.events.EventBus`
+namespace program
+
+@derive(std.Json, aorta.events.Event)
+struct PostCreated { id: u64 }
+
+fn create() { aorta.events.publish(PostCreated { id: 1 }) }

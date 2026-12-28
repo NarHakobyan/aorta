@@ -1,0 +1,5 @@
+// expect: EventHandler) goes on a service
+namespace program
+
+@derive(aorta.events.EventHandler)
+struct SearchIndex { size: u64 }

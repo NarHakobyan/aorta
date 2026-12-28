@@ -1,0 +1,14 @@
+// expect: several types that have private fields
+namespace program
+
+@derive(std.Json, aorta.events.Event)
+struct PostCreated { id: u64 }
+
+@derive(std.Show)
+struct Full { priv size: u64 }
+
+@derive(std.Show)
+struct Gone { priv since: u64 }
+
+@derive(aorta.events.EventHandler)
+service SearchIndex { fn post_created(e: PostCreated) fails { Full, Gone } }
