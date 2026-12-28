@@ -1,0 +1,121 @@
+namespace aorta.orm
+
+/// The slugs in each batch of `size` posts by views, and whether their texts were loaded.
+priv fn batches_of(size: u64) -> Vec<(Vec<str>, bool)> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<(Vec<str>, bool)> = []
+    Post.query()
+        .filter(Post.c().views.gt(0))
+        .order(Post.c().views, .Asc)
+        .with(Post.r().texts)
+        .batches(size, { posts =>
+            out.push((
+                [p.slug.clone() for p in posts],
+                posts.all({ p => p.texts.rows is .Some(_) }),
+            ))
+        })?
+
+    out
+}
+
+test "rows can come in batches" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            assert batches_of(2)?.is_empty()
+
+            sql.exec_script(ROWS)?
+            assert batches_of(2)? == [(["first", "third"], true), (["second"], true)]
+            assert batches_of(3)? == [(["first", "third", "second"], true)]
+            assert batches_of(1)?.len() == 3
+            assert (try batches_of(0)) is .Err(.Usage)
+        }
+    }
+}
+
+test "batches show the rows as they were at the start" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script(ROWS)?
+
+            let seen: Vec<str> = []
+            Post.query().order(Post.c().views, .Asc).batches(1, { posts =>
+                seen.push(posts[0].slug.clone())
+                let _ = Post.delete_where(Post.c().slug.ne("first"))?
+            })?
+
+            assert seen == ["first", "third", "second"]
+            assert Post.query().count()? == 1
+        }
+    }
+}
+
+test "batches work inside a transaction, and inside each other" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script(ROWS)?
+
+            let pairs: Vec<str> = []
+            let failed = try sql.tx_write({ mut tx =>
+                provide { sql.InTx(tx.id()) } {
+                    pairs = pairs_of()?
+                    let _ = Post.delete_where(Post.c().views.gt(0))?
+                    assert batches_of(2)?.is_empty()
+                    fail sql.Error.Constraint
+                }
+            })
+
+            assert failed is .Err(.Constraint)
+            assert pairs == ["first-Ada", "first-Bob", "third-Ada", "third-Bob"]
+            assert batches_of(2)?.len() == 2
+        }
+    }
+}
+
+/// The two least seen posts, each with the names of everyone who has an email.
+priv fn pairs_of() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    Post.query().order(Post.c().views, .Asc).page(2, 0).batches(1, { posts =>
+        let people = User.query().filter(User.c().email.is_not_null()).order(User.c().id, .Asc)
+        people.batches(1, { users =>
+            let name = if users[0].id == id_of(1) { "Ada" } else { "Bob" }
+            out.push("${posts[0].slug}-$name")
+        })?
+    })?
+
+    out
+}
+
+test "a batch that fails ends the rest" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script(ROWS)?
+
+            let count: u64 = 0
+            let failed = try Post.query().batches(1, { _ =>
+                count += 1
+                fail sql.Error.Constraint
+            })
+
+            assert failed is .Err(.Constraint)
+            assert count == 1
+
+            // The connection is free again.
+            assert db.pool.stats().in_use == 0
+        }
+    }
+}

@@ -346,6 +346,64 @@ pub fn Query.excerpts<E: Entity, P: sql.Row>(q: Query<E>, _columns: Chosen<E, P>
     selecting(q, sql.join_queries(columns, ", "), window_of(q)).query_as<P>()?
 }
 
+/// Hands all rows to `f`, at most `size` at a time, so that they're never in memory together:
+/// `Post.query().batches(500, { posts => .. })?`. Relations are loaded for each batch.
+///
+/// All batches show the rows as they were at the start. They come from a cursor in a transaction of
+/// its own, or inside the one that's open, so this holds on to a connection until the end. What `f`
+/// does without a transaction needs another connection, and stays done if a later batch fails.
+@inline
+pub fn Query.batches<T: Entity + sql.Row>(
+    q: Query<T>,
+    size: u64,
+    f: |Vec<T>| -> () from { f } fails E,
+) needs { sql.Db } fails { sql.Error, E } {
+    let id = sql.Db.begin(.Deferred)?
+    let committed = false
+    defer {
+        if !committed { let _ = (try sql.Db.rollback(id)).ok() }
+    }
+
+    aorta.orm.internal.open_cursor(q, size, id)?
+    loop {
+        let rows = aorta.orm.internal.next_batch(q, size, id)?
+        if rows.is_empty() { break }
+        f(rows)?
+    }
+
+    aorta.orm.internal.close_cursor(id)?
+    sql.Db.commit(id)?
+    committed = true
+}
+
+/// For [[Query.batches]].
+pub fn aorta.orm.internal.open_cursor<E: Entity + sql.Row>(q: Query<E>, size: u64, id: u64)
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    if size == 0 { fail sql.Error.Usage }
+    let rows = selecting(q, columns_of<E>(), window_of(q))
+    let _ = sent(sql"DECLARE ${cursor(id)} CURSOR FOR $rows", .Exec, .In(id))?
+}
+
+/// For [[Query.batches]].
+pub fn aorta.orm.internal.next_batch<E: Entity + sql.Row>(q: Query<E>, size: u64, id: u64) -> Vec<E>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    // FETCH takes no parameters.
+    let next = sql"FETCH ${sql.unsafe_raw("$size")} FROM ${cursor(id)}"
+    with_relations(q, move read_rows<E>(fetched(next, .In(id))?)?, .In(id))?
+}
+
+/// For [[Query.batches]].
+pub fn aorta.orm.internal.close_cursor(id: u64) needs { sql.Db } fails { sql.Error } {
+    let _ = sent(sql"CLOSE ${cursor(id)}", .Exec, .In(id))?
+}
+
+/// A name that no other cursor of the transaction has.
+priv fn cursor(id: u64) -> sql.Query { sql.ident("aorta_rows_$id") }
+
 /// The first row, or `.None` when there's none.
 pub fn Query.first<E: Entity + sql.Row>(q: Query<E>) -> Option<E>
     needs { sql.Db }
@@ -381,18 +439,25 @@ priv fn found_by<E: Entity + sql.Row>(q: Query<E>, window: sql.Query) -> Vec<E>
     needs { sql.Db }
     fails { sql.Error }
 {
-    let rows = selecting(q, columns_of<E>(), window).query_as<E>()?
+    with_relations(q, move selecting(q, columns_of<E>(), window).query_as<E>()?, .Auto)?
+}
 
-    load(mut rows, q.relations, [])?
-
+/// `rows` with the relations that `q` asks for.
+priv fn with_relations<E: Entity>(q: Query<E>, move rows: Vec<E>, scope: sql.TxScope) -> Vec<E>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    load(mut rows, q.relations, [], scope)?
     rows
 }
 
 /// Loads `relations` of the rows where `path` ends, starting from `rows`.
-priv fn load<E: Entity>(mut rows: Vec<E>, relations: Vec<Loading>, path: Vec<str>)
-    needs { sql.Db }
-    fails { sql.Error }
-{
+priv fn load<E: Entity>(
+    mut rows: Vec<E>,
+    relations: Vec<Loading>,
+    path: Vec<str>,
+    scope: sql.TxScope,
+) needs { sql.Db } fails { sql.Error } {
     for l in relations {
         let there = path.clone()
         there.push(l.relation.clone())
@@ -403,12 +468,12 @@ priv fn load<E: Entity>(mut rows: Vec<E>, relations: Vec<Loading>, path: Vec<str
         let found = if keys.values.is_empty() {
             sql.Rows { columns: [], items: [] }
         } else {
-            fetched(Entity.wanted<E>(there, 0, keys.values, l.which))?
+            fetched(Entity.wanted<E>(there, 0, keys.values, l.which), scope)?
         }
 
         Entity.attach<E>(mut rows, there, 0, found)?
 
-        load(mut rows, l.inside, there)?
+        load(mut rows, l.inside, there, scope)?
     }
 }
 
@@ -420,10 +485,20 @@ priv fn columns_of<E: Entity>() -> sql.Query {
 }
 
 /// Rows whose type isn't known yet.
-priv fn fetched(q: sql.Query) -> sql.Rows needs { sql.Db } fails { sql.Error } {
-    let (text, values) = q.build(sql.Db.dialect())?
-    let .Rows(rows) = sql.Db.run(.Auto, .Query, text, values, 0)? else { fail sql.Error.Internal }
+priv fn fetched(q: sql.Query, scope: sql.TxScope) -> sql.Rows
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    let .Rows(rows) = sent(q, .Query, scope)? else { fail sql.Error.Internal }
     rows
+}
+
+priv fn sent(q: sql.Query, kind: sql.BatchKind, scope: sql.TxScope) -> sql.BatchOut
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    let (text, values) = q.build(sql.Db.dialect())?
+    sql.Db.run(scope, kind, text, values, 0)?
 }
 
 priv fn read_rows<T: sql.Row>(rows: sql.Rows) -> Vec<T> fails { sql.Error } {

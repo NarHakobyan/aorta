@@ -252,6 +252,18 @@ let users = User.query()
 - **A page counts for each row.** This loads the three newest posts of every user, not three in total.
 - **Nothing says that rows were left out.** A `Many` with some of its rows looks like one with all of them, and a `One` whose row was left out is `.Some(.None)`.
 
+#### Many rows
+
+`all` keeps every row in memory. `batches` hands them over a few at a time, with their relations:
+
+```blood
+Post.query().with(Post.r().user).order(Post.c().created_at, .Asc).batches(500, { posts =>
+    for p in posts { write_line(p)? }
+})?
+```
+
+The rows come from a cursor in a transaction, so all batches show them as they were at the start. That holds on to a connection until the end, and what the block does itself uses another one, unless everything runs in a transaction already.
+
 #### Only some columns
 
 An excerpt has some of an entity's columns, so a `Post` always has all of its fields. `Of` says which entity it's of, and the other fields are named and typed like those of the entity:
@@ -341,6 +353,7 @@ Compare in a test too, so that nobody forgets a migration. [blood-server](https:
 | `existsBy` | `exists` |
 | `select` in the find options | `excerpts`, which answers a struct of its own |
 | `setLock` | `lock` |
+| `stream` | `batches` |
 | `repository.save(entity)` | `insert`, or `change` with the columns to write |
 | `TypeOrmModule.forRoot` | `provide { sql.pg.Pooled(pool) }` |
 | `@InjectRepository` | `needs { sql.Db }` |
