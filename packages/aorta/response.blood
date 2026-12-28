@@ -78,10 +78,7 @@ priv fn is_text(content_type: str) -> bool {
 
 priv fn accepts_gzip(req: http.Request) -> bool {
     for offer in (req.header("Accept-Encoding") ?? "").split(",") {
-        let parts = offer.split(";")
-        if parts[0].trim() == "gzip" {
-            return !parts.any({ p => p.trim() == "q=0" || p.trim().starts_with("q=0.000") })
-        }
+        if offer.split(";")[0].trim() == "gzip" { return weight_of(offer) > 0.0 }
     }
 
     false

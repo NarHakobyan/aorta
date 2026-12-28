@@ -155,9 +155,19 @@ test "a long text response is compressed for a client that accepts it" {
         == std.bytes.of_str(plain.body_text()?)
 }
 
-test "a short response or a refused encoding stays plain" {
+test "a short response stays plain" {
     assert ask(Options {}, http.TestReq.get("/items/1").header("Accept-Encoding", "gzip"))?
         .header("Content-Encoding") is .None
-    assert ask(Options {}, http.TestReq.get("/catalog").header("Accept-Encoding", "gzip;q=0"))?
-        .header("Content-Encoding") is .None
+}
+
+test "an encoding is refused by any way to write a weight of zero" {
+    for offer in ["gzip;q=0", "gzip;q=0.0", "gzip; q=0.00", "br, gzip ; Q=0.000", "gzip;q=none"] {
+        let res = ask(Options {}, http.TestReq.get("/catalog").header("Accept-Encoding", offer))?
+        assert res.header("Content-Encoding") is .None
+    }
+
+    for offer in ["gzip;q=0.001", "gzip; q=0.5", "br;q=0, gzip;q=1.0"] {
+        let res = ask(Options {}, http.TestReq.get("/catalog").header("Accept-Encoding", offer))?
+        assert res.header("Content-Encoding") is .Some("gzip")
+    }
 }
