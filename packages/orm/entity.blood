@@ -18,7 +18,8 @@ pub struct Entity.Attrs {
     /// The column's type in SQL, such as `"varchar(80)"`, if not the usual one for the field's
     /// type.
     pub sql_type: str = "",
-    /// Marks the primary key, if it isn't the field `id`.
+    /// Marks the primary key, if it isn't the field `id`. If several fields are marked, they are the
+    /// key together, and `find`, `change` and `delete` take a `PostTag.Key { .. }`.
     pub pk: bool = false,
     /// No two rows can have the same value.
     pub unique: bool = false,
@@ -77,7 +78,7 @@ pub struct Entity.Attrs {
     outputs: [
         "default", "impl sql.Row for {T}", "struct {T}.Columns", "struct {T}.Relations",
         "fn {T}.c", "fn {T}.r", "fn {T}.query",
-        "struct {T}.New", "impl aorta.orm.Draft for {T}.New",
+        "struct {T}.New", "struct {T}.Key", "impl aorta.orm.Draft for {T}.New",
         "fn {T}.find", "fn {T}.insert", "fn {T}.insert_all", "fn {T}.upsert",
         "fn {T}.change", "fn {T}.change_where", "fn {T}.delete", "fn {T}.delete_where",
         "fn {T}.soft_delete", "fn {T}.soft_delete_where", "fn {T}.restore", "fn {T}.restore_where",
@@ -115,8 +116,8 @@ pub trait Entity {
     fn table() -> Table
     fn table_name() -> str
 
-    /// The primary key's column.
-    fn key_name() -> str
+    /// The primary key's columns, which is only one for most entities.
+    fn key_names() -> Vec<str>
 
     fn column_names() -> Vec<str>
 
@@ -290,7 +291,7 @@ priv fn rows_from<R: Entity>(
 priv fn sorted_by<R: Entity>(orders: Vec<sql.Query>, order: str) -> Vec<sql.Query> {
     let out = orders.clone()
     if out.is_empty() && order != "" { out.push(column_of(R.table_name(), order)) }
-    out.push(column_of(R.table_name(), R.key_name()))
+    for key in R.key_names() { out.push(column_of(R.table_name(), key)) }
     out
 }
 

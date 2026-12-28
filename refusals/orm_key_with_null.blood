@@ -1,0 +1,18 @@
+// expect: a primary key can't be NULL
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "seats")
+struct Seat {
+    @aorta.orm.Entity(pk: true)
+    row: i32,
+    @aorta.orm.Entity(pk: true)
+    place: Option<i32>,
+}
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "tickets")
+struct Ticket {
+    id: aorta.Id,
+    seat_row: i32,
+}

@@ -1,0 +1,20 @@
+// expect: expected `program.Seat.Key`, found
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "seats")
+struct Seat {
+    @aorta.orm.Entity(pk: true)
+    row: i32,
+    @aorta.orm.Entity(pk: true)
+    place: i32,
+}
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "tickets")
+struct Ticket {
+    id: aorta.Id,
+    seat_row: i32,
+}
+
+fn seat() -> Option<Seat> needs { sql.Db } fails { sql.Error } { Seat.find(3)? }

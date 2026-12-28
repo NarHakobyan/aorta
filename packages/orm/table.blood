@@ -68,7 +68,7 @@ pub struct Kind {
 pub fn aorta.orm.internal.table(
     name: str,
     was: str,
-    key: str,
+    keys: Vec<str>,
     columns: Vec<TableColumn>,
     uniques: str,
     indexes: str,
@@ -79,7 +79,7 @@ pub fn aorta.orm.internal.table(
         name: name.clone(),
         was: was.clone(),
         columns: columns.clone(),
-        key: Rule { columns: [key.clone()] },
+        key: Rule { columns: keys.clone() },
         uniques: [Rule { while_null: deleted.clone(), ..r.clone() } for r in rules_in(uniques)],
         indexes: rules_in(indexes),
         links: links.clone(),
@@ -112,7 +112,7 @@ pub fn aorta.orm.internal.link<R: Entity>(column: str, on_delete: str, on_update
     Link {
         columns: [column.clone()],
         table: R.table_name(),
-        keys: [R.key_name()],
+        keys: R.key_names(),
         on_delete: action(on_delete),
         on_update: action(on_update),
     }

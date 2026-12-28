@@ -1,0 +1,21 @@
+// expect: several rows of Seat can have the same `row`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "seats")
+struct Seat {
+    @aorta.orm.Entity(pk: true)
+    row: i32,
+    @aorta.orm.Entity(pk: true)
+    place: i32,
+}
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "tickets")
+struct Ticket {
+    @aorta.orm.Entity(pk: true)
+    id: i32,
+    @aorta.orm.Entity(there: "row")
+    seat: aorta.orm.One<Seat>,
+    seat_row: i32,
+}

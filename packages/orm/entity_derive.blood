@@ -61,15 +61,17 @@ priv struct PlannedRelation {
 /// The way over a join entity, and its columns that have what each side does.
 priv struct PlannedJoin { entity: std.meta.Ty, from: str, to: str }
 
+priv struct PlannedKey { field: str, column: str, ty: std.meta.Ty }
+
 priv struct Plan {
     table: str,
     was: str,
     /// Columns with `,` between them, and `;` between rules.
     uniques: str,
     indexes: str,
-    key: str,
-    key_type: std.meta.Ty,
-    /// Whether the key is an `aorta.Id`, which an insert makes.
+    /// The fields of the primary key.
+    keys: Vec<PlannedKey>,
+    /// Whether the key is an `aorta.Id` alone, which an insert makes.
     makes_key: bool,
     /// The column that every update writes, or empty.
     updated: str,
@@ -111,19 +113,31 @@ priv fn fields_of(s: std.meta.Schema, def: std.meta.Def) -> Vec<std.meta.Field> 
     match std.meta.def_info(s, def).shape { .Struct { fields, .. } => fields, _ => [] }
 }
 
-/// The primary key among `fields`: the one marked `pk`, or else `id`.
-priv fn key_among(fields: Vec<std.meta.Field>, owner: str, at: str) -> std.meta.Field
+/// The primary key among `fields`: those marked `pk`, or else `id`.
+priv fn keys_among(fields: Vec<std.meta.Field>, owner: str, at: str) -> Vec<std.meta.Field>
     fails { std.meta.Refused }
 {
     let marked = [f.clone() for f in fields if std.meta.attr_bool(f.attrs, "pk")?]
-    if marked.len() > 1 {
-        fail refused(at, "$owner has two primary keys, `${marked[0].name}` and `${marked[1].name}`")
+    if !marked.is_empty() { return marked }
+
+    let id = fields.find({ f => f.name == "id" })
+        ?? fail refused(at, "$owner needs a primary key: a field `id`, or one with `pk: true`")
+    [id]
+}
+
+/// The one field of the primary key among `fields`, for a relation.
+priv fn key_among(fields: Vec<std.meta.Field>, owner: str, at: str) -> std.meta.Field
+    fails { std.meta.Refused }
+{
+    let keys = keys_among(fields, owner, at)?
+    if keys.len() > 1 {
+        fail refused(
+            at,
+            "the primary key of $owner has several fields, and a relation can only lead to one",
+        )
     }
 
-    if marked.len() == 1 { return marked[0].clone() }
-
-    fields.find({ f => f.name == "id" })
-        ?? fail refused(at, "$owner needs a primary key: a field `id`, or one with `pk: true`")
+    keys[0].clone()
 }
 
 /// The field of `fields` that `key: name` on `at` refers to. It has to be a column.
@@ -264,10 +278,10 @@ priv fn planned_relation(
         (mine, key)
     } else {
         let field = named_field(s, theirs, other_name, there, f.name)?
-        if !many
-            && !std.meta.attr_bool(field.attrs, "unique")?
-            && !std.meta.attr_bool(field.attrs, "pk")?
-        {
+        let keys = keys_among(theirs, other_name, f.name)?
+        let is_key = keys.len() == 1 && keys[0].name == field.name
+
+        if !many && !is_key && !std.meta.attr_bool(field.attrs, "unique")? {
             fail refused(
                 f.name,
                 "several rows of $other_name can have the same `$there`: use a `Many`, or mark that field `unique: true`",
@@ -356,7 +370,7 @@ priv fn is_integer(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
     s.types[ty.id] is .Scalar { kind: .I32 } || s.types[ty.id] is .Scalar { kind: .I64 }
 }
 
-priv fn given_by(s: std.meta.Schema, f: std.meta.Field, key: str) -> Given
+priv fn given_by(s: std.meta.Schema, f: std.meta.Field, keys: Vec<str>) -> Given
     fails { std.meta.Refused }
 {
     let created = std.meta.attr_bool(f.attrs, "created")?
@@ -401,7 +415,7 @@ priv fn given_by(s: std.meta.Schema, f: std.meta.Field, key: str) -> Given
     }
 
     if has_default { return .OrDefault }
-    if f.name == key && is_a(s, f.ty, "aorta.Id") { return .Never }
+    if keys == [f.name.clone()] && is_a(s, f.ty, "aorta.Id") { return .Never }
 
     if std.meta.instance_item(s, f.ty, "std.Option") is .Some(_) { .OrNull } else { .Always }
 }
@@ -426,9 +440,13 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
     if table == "" { fail refused("", "say which table: @aorta.orm.Entity(table: \"...\")") }
     if !is_name(table) { fail refused("", "`$table` can't be a table's name") }
 
-    let key = key_among(fields, info.name, "")?
-    if std.meta.instance_item(s, key.ty, "std.Option") is .Some(_) {
-        fail refused(key.name, "a primary key can't be NULL")
+    let keys = keys_among(fields, info.name, "")?
+    let key_names = [k.name.clone() for k in keys]
+    for k in keys {
+        if relation_of(s, k) is .Some(_) { fail refused(k.name, "a relation can't be a primary key") }
+        if std.meta.instance_item(s, k.ty, "std.Option") is .Some(_) {
+            fail refused(k.name, "a primary key can't be NULL")
+        }
     }
 
     let was = std.meta.attr_str(on_struct, "was", "")?
@@ -482,7 +500,7 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
 
         let unique = std.meta.attr_bool(f.attrs, "unique")?
         let index = std.meta.attr_bool(f.attrs, "index")?
-        if (unique || index) && f.name == key.name {
+        if (unique || index) && key_names == [f.name.clone()] {
             fail refused(f.name, "a primary key is already unique and indexed")
         }
 
@@ -506,7 +524,7 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
         let versioned = std.meta.attr_bool(f.attrs, "version")?
         if versioned {
             if version != "" { fail refused(f.name, "only one column can be the row version") }
-            if f.name == key.name { fail refused(f.name, "a primary key never changes") }
+            if key_names.contains(f.name) { fail refused(f.name, "a primary key never changes") }
             version = name.clone()
             version_ty = .Some(f.ty)
         }
@@ -524,22 +542,26 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
             name,
             whole: f.ty,
             inner: std.meta.instance_item(s, f.ty, "std.Option") ?? f.ty,
-            given: given_by(s, f, key.name)?,
+            given: given_by(s, f, key_names)?,
             was: std.meta.attr_str(f.attrs, "was", "")?,
             sql_type: std.meta.attr_str(f.attrs, "sql_type", "")?,
             default,
         })
     }
 
-    let makes_key = is_a(s, key.ty, "aorta.Id") && given_by(s, key, key.name)? == .Never
+    let makes_key = keys.len() == 1
+        && is_a(s, keys[0].ty, "aorta.Id")
+        && given_by(s, keys[0], key_names)? == .Never
 
     Plan {
         table,
         was,
         uniques: std.text.join(uniques, ";"),
         indexes: std.text.join(indexes, ";"),
-        key: column_name(key)?,
-        key_type: key.ty,
+        keys: [
+            PlannedKey { field: k.name.clone(), column: column_name(k)?, ty: k.ty }
+            for k in keys
+        ],
         makes_key,
         updated,
         deleted,
@@ -588,7 +610,7 @@ pub fn derive_entity(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
             fns: [
                 body("table", table_expr(s, mut b, plan)?),
                 body("table_name", quote { $(plan.table) }),
-                body("key_name", quote { $(plan.key) }),
+                body("key_names", quote { [..$(key_columns(mut b, plan))] }),
                 body("column_names", quote { [..$(columns.names)] }),
                 body("column_for", columns.column_for),
                 body("updated_name", quote { $(plan.updated) }),
@@ -613,6 +635,11 @@ pub fn derive_entity(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     items.append_move(move write_items(s, mut b, me, short, plan, items.len())?)
 
     std.meta.items(b, items)
+}
+
+/// The names of the primary key's columns.
+priv fn key_columns(mut b: std.meta.Builder, plan: Plan) -> Vec<std.meta.Expr> {
+    [std.meta.str_lit(mut b, k.column) for k in plan.keys]
 }
 
 /// `Post.New` and the functions that write. `at` is the place of the first of them among all items.
@@ -697,10 +724,30 @@ priv fn write_items(
     let change_where = std.meta.declared_use(s, "aorta.orm.internal.change_where")?
     let delete = std.meta.declared_use(s, "aorta.orm.internal.delete")?
     let delete_where = std.meta.declared_use(s, "aorta.orm.internal.delete_where")?
-    let key = plan.key_type
+    // With several fields, the functions take a `Post.Key`.
+    let stored = std.meta.declared_use(s, "aorta.orm.internal.stored")?
+    let several = plan.keys.len() > 1
+    let key = if several {
+        std.meta.push_ty(mut b, .Emitted { item: at + 1 })
+    } else {
+        plan.keys[0].ty
+    }
+    let key_values: Vec<std.meta.Expr> = [
+        if several {
+            quote { $stored::<$(k.ty)>($first.$(k.field)) }
+        } else {
+            quote { $stored::<$(k.ty)>($first) }
+        }
+        for k in plan.keys
+    ]
+    let key_fields = [
+        std.meta.StructField { name: k.field.clone(), ty: k.ty }
+        for k in plan.keys
+    ]
 
     let items: Vec<std.meta.Item> = [
         .Struct { name: "${short}.New", fields },
+        .Struct { name: "${short}.Key", fields: key_fields },
         .Impl {
             trait_def: std.meta.declared_use(s, "aorta.orm.Draft")?,
             self_type: draft,
@@ -719,16 +766,16 @@ priv fn write_items(
             $upsert::<$me, $draft>($first, $(plan.makes_key))
         }),
         db_fn(short, "find", "key", key, maybe_row, db, quote {
-            $find::<$me, $key>($first)?
+            $find::<$me>([..$key_values])?
         }),
         db_fn(short, "change", "key", key, change_ty, [], quote {
-            $change::<$me, $key, $version>($first)
+            $change::<$me, $version>([..$key_values])
         }),
         db_fn(short, "change_where", "condition", condition, change_ty, [], quote {
             $change_where::<$me, $version>($first)
         }),
         db_fn(short, "delete", "key", key, truth, db, quote {
-            $delete::<$me, $key>($first)?
+            $delete::<$me>([..$key_values])?
         }),
         db_fn(short, "delete_where", "condition", condition, number, db, quote {
             $delete_where::<$me>($first)?
@@ -751,7 +798,7 @@ priv fn write_items(
             }))
         } else {
             items.push(db_fn(short, name, "key", key, truth, db, quote {
-                $one::<$me, $key>($first)?
+                $one::<$me>([..$key_values])?
             }))
             items.push(db_fn(short, "${name}_where", "condition", condition, number, db, quote {
                 $several::<$me>($first)?
@@ -855,7 +902,7 @@ priv fn table_expr(s: std.meta.Schema, mut b: std.meta.Builder, plan: Plan) -> s
         $table(
             $(plan.table),
             $(plan.was),
-            $(plan.key),
+            [..$(key_columns(mut b, plan))],
             [..$columns],
             $(plan.uniques),
             $(plan.indexes),

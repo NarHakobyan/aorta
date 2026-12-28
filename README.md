@@ -219,7 +219,11 @@ pub struct Post {
 }
 ```
 
-A field is a column, and an `Option` allows `NULL`. A `One` or a `Many` is a relation: `here` names the field of this struct that holds the other row's id, and `there` the field of the other struct that holds this one's. `aorta.orm.Entity.Attrs` lists everything else an entity can say, such as `index`, `sql_type` and `column`.
+A field is a column, and an `Option` allows `NULL`. A `One` or a `Many` is a relation: `here` names the field of this struct that holds the other row's id, and `there` the field of the other struct that holds this one's.
+
+The primary key is the field `id`, or the one marked `pk: true`. Several marked fields are the key together. `find`, `change` and `delete` then take a `PostTag.Key { post_id, tag_id }`, which suits a join entity. Such an entity can lead to others with `here`, but no relation can lead to it by its key.
+
+`aorta.orm.Entity.Attrs` lists everything else an entity can say, such as `index`, `sql_type` and `column`.
 
 ### Queries
 
@@ -401,6 +405,7 @@ Compare in a test too, so that nobody forgets a migration. [blood-server](https:
 | TypeORM | Here |
 |---|---|
 | `@ManyToOne` and `@JoinColumn`, or the `@OneToOne` that has it | A `One` with `here` |
+| Several `@PrimaryColumn`s | `pk: true` on each of the fields |
 | `@OneToMany`, or the other `@OneToOne` | A `Many` or a `One` with `there` |
 | `@ManyToMany` and `@JoinTable` | A join entity, and a `Many` with `through` |
 | `leftJoinAndSelect` | `with`, or `with_query` for some of the rows |

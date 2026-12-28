@@ -53,7 +53,7 @@ pub fn aorta.orm.internal.insert_all_as_is<E: Entity + sql.Row, N: Draft>(rows: 
 }
 
 priv fn with_key<E: Entity + sql.Row>(move columns: Vec<str>) -> Vec<str> {
-    let out: Vec<str> = [Entity.key_name<E>()]
+    let out = Entity.key_names<E>()
     out.append_move(columns)
     out
 }
@@ -182,19 +182,19 @@ priv fn marks_of<E: Entity>(named: Vec<str>) -> Vec<sql.Query> {
 }
 
 /// For derived code: `Post.find(id)`.
-pub fn aorta.orm.internal.find<E: Entity + sql.Row, K: Column>(key: K) -> Option<E>
+pub fn aorta.orm.internal.find<E: Entity + sql.Row>(key: Vec<sql.Val>) -> Option<E>
     needs { sql.Db }
     fails { sql.Error }
 {
-    Query.new<E>().filter(with_key_of<E, K>(key)).first()?
+    Query.new<E>().filter(with_key_of<E>(key)).first()?
 }
 
 /// For derived code: `Post.delete(id)`.
-pub fn aorta.orm.internal.delete<E: Entity, K: Column>(key: K) -> bool
+pub fn aorta.orm.internal.delete<E: Entity>(key: Vec<sql.Val>) -> bool
     needs { sql.Db }
     fails { sql.Error }
 {
-    aorta.orm.internal.delete_where<E>(with_key_of<E, K>(key))? > 0
+    aorta.orm.internal.delete_where<E>(with_key_of<E>(key))? > 0
 }
 
 /// For derived code: `Post.delete_where(condition)`.
@@ -216,11 +216,11 @@ pub fn aorta.orm.internal.never() -> bool { false }
 pub fn aorta.orm.internal.never_any() -> i64 { 0 }
 
 /// For derived code: `Post.soft_delete(id)`.
-pub fn aorta.orm.internal.soft_delete<E: Entity, K: Column>(key: K) -> bool
+pub fn aorta.orm.internal.soft_delete<E: Entity>(key: Vec<sql.Val>) -> bool
     needs { sql.Db }
     fails { sql.Error }
 {
-    aorta.orm.internal.soft_delete_where<E>(with_key_of<E, K>(key))? > 0
+    aorta.orm.internal.soft_delete_where<E>(with_key_of<E>(key))? > 0
 }
 
 /// For derived code: `Post.soft_delete_where(condition)`.
@@ -232,11 +232,11 @@ pub fn aorta.orm.internal.soft_delete_where<E: Entity>(condition: Condition<E>) 
 }
 
 /// For derived code: `Post.restore(id)`.
-pub fn aorta.orm.internal.restore<E: Entity, K: Column>(key: K) -> bool
+pub fn aorta.orm.internal.restore<E: Entity>(key: Vec<sql.Val>) -> bool
     needs { sql.Db }
     fails { sql.Error }
 {
-    aorta.orm.internal.restore_where<E>(with_key_of<E, K>(key))? > 0
+    aorta.orm.internal.restore_where<E>(with_key_of<E>(key))? > 0
 }
 
 /// For derived code: `Post.restore_where(condition)`.
@@ -264,9 +264,16 @@ priv fn marked_deleted<E: Entity>(
     sql"UPDATE ${sql.ident(table)} ${sql.set_all(sets)} ${sql.where_all(wanted)}".exec()?
 }
 
-priv fn with_key_of<E: Entity, K: Column>(key: K) -> Condition<E> {
+/// Holds for the row with `key`, which has a value for each column of the primary key.
+priv fn with_key_of<E: Entity>(key: Vec<sql.Val>) -> Condition<E> {
+    let names = Entity.key_names<E>()
+    let table = Entity.table_name<E>()
+
     Condition {
-        made: sql"${column_of(Entity.table_name<E>(), Entity.key_name<E>())} = ${K.stored(key)}",
+        made: sql.and_all([
+            sql"${column_of(table, names[i])} = ${key[i]}"
+            for i in 0..names.len()
+        ]),
     }
 }
 
@@ -299,8 +306,8 @@ pub struct Change<E, V> {
 }
 
 /// For derived code: `Post.change(id)`.
-pub fn aorta.orm.internal.change<E: Entity, K: Column, V>(key: K) -> Change<E, V> {
-    change_of(with_key_of<E, K>(key))
+pub fn aorta.orm.internal.change<E: Entity, V>(key: Vec<sql.Val>) -> Change<E, V> {
+    change_of(with_key_of<E>(key))
 }
 
 /// For derived code: `Post.change_where(condition)`.

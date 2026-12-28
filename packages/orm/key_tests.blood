@@ -1,0 +1,152 @@
+namespace aorta.orm
+
+@derive(Entity)
+@Entity(table: "students")
+struct Student {
+    id: aorta.Id,
+    name: str,
+    @Entity(there: "student_id")
+    enrolments: Many<Enrolment>,
+    @Entity(through: "enrolments.course", order: "title")
+    courses: Many<Course>,
+}
+
+@derive(Entity)
+@Entity(table: "courses")
+struct Course {
+    @Entity(pk: true)
+    code: str,
+    title: str,
+}
+
+@derive(Entity)
+@Entity(table: "enrolments")
+struct Enrolment {
+    @Entity(pk: true, column: "student")
+    student_id: aorta.Id,
+    @Entity(pk: true, index: true)
+    course_code: str,
+    grade: Option<i32>,
+    @Entity(here: "student_id", on_delete: "CASCADE")
+    student: One<Student>,
+    @Entity(here: "course_code")
+    course: One<Course>,
+}
+
+/// Makes the tables, and Ada and Bob, who both take Logic. Ada takes Art as well.
+priv fn two_students() -> (aorta.Id, aorta.Id)
+    needs { sql.Db, std.sys.Random, std.sys.Clock }
+    fails { sql.Error, CompareError, std.os.Errno }
+{
+    let wanted: Vec<Table> = [Student.table(), Course.table(), Enrolment.table()]
+    let first = next([], wanted, "first")?
+    let _ = migrate([first.clone()])?
+    assert compare(wanted, [first])?.is_empty()
+
+    let ada = Student.insert(Student.New { name: "Ada" })?.id
+    let bob = Student.insert(Student.New { name: "Bob" })?.id
+
+    let _ = Course.insert_all([
+        Course.New { code: "l", title: "Logic" },
+        Course.New { code: "a", title: "Art" },
+    ])?
+
+    let _ = Enrolment.insert_all([
+        Enrolment.New { student_id: ada, course_code: "l" },
+        Enrolment.New { student_id: ada, course_code: "a" },
+        Enrolment.New { student_id: bob, course_code: "l", grade: .Some(3) },
+    ])?
+
+    (ada, bob)
+}
+
+test "several fields can be the primary key together" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let (ada, bob) = two_students()?
+            let of_ada = Enrolment.Key { student_id: ada, course_code: "l" }
+            let of_bob = Enrolment.Key { student_id: bob, course_code: "l" }
+
+            let .Some(found) = Enrolment.find(of_bob)? else { fail std.NotFound {} }
+            assert found.student_id == bob && found.grade == .Some(3)
+            assert Enrolment.find(Enrolment.Key { student_id: bob, course_code: "a" })? is .None
+
+            let c = Enrolment.c()
+            assert Enrolment.change(of_ada).set(c.grade, .Some(5)).run()? == 1
+            assert Enrolment.query().filter(c.grade.eq(5)).count()? == 1
+
+            assert Enrolment.delete(of_ada)?
+            assert !Enrolment.delete(of_ada)?
+            assert Enrolment.query().count()? == 2
+
+            let row = Enrolment.New { student_id: bob, course_code: "l", grade: .Some(4) }
+            let kept = Enrolment.upsert(row)
+                .on(c.student_id)
+                .on(c.course_code)
+                .overwrite(c.grade)
+                .row()?
+            assert kept.grade == .Some(4)
+            assert Enrolment.query().count()? == 2
+        }
+    }
+}
+
+test "relations lead over a join entity whose key is both sides" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let _ = two_students()?
+
+            let students = Student.query()
+                .order(Student.c().name, .Asc)
+                .with(Student.r().courses)
+                .with_query(
+                    Student.r().enrolments,
+                    Enrolment.query().with(Enrolment.r().course).page(1, 0),
+                )
+                .all()?
+
+            assert [
+                [c.title.clone() for c in s.courses.rows ?? []]
+                for s in students
+            ] == [["Art", "Logic"], ["Logic"]]
+
+            // Without an order of its own, a relation sorts by the whole key.
+            assert [
+                [e.course_code.clone() for e in s.enrolments.rows ?? []]
+                for s in students
+            ] == [["a"], ["l"]]
+        }
+    }
+}
+
+test "a table can get and lose a key of several columns" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let one: Vec<Table> = [Course.table()]
+            let two = one.clone()
+            two[0].key = Rule { columns: ["code", "title"] }
+
+            let all: Vec<Migration> = [next([], one, "first")?]
+            let _ = migrate(all)?
+            let _ = Course.insert(Course.New { code: "l", title: "Logic" })?
+
+            all.push(next(all, two, "second")?)
+            assert migrate(all)? == 1
+            assert compare(two, all)?.is_empty()
+            let _ = Course.insert(Course.New { code: "l", title: "More logic" })?
+            assert Course.delete_where(Course.c().title.eq("More logic"))? == 1
+
+            assert revert(all)? is .Some(_)
+            assert compare(one, [all[0].clone()])?.is_empty()
+        }
+    }
+}
