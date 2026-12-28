@@ -1,0 +1,740 @@
+/// What an entity says about itself, checked before `derive_entity` writes any code.
+namespace aorta.orm
+
+/// The attributes that go on the struct. `was` can go on both.
+priv const ON_STRUCT: [str; 4] = ["table", "was", "unique_together", "index_together"]
+
+priv const ACTIONS: [str; 5] = ["CASCADE", "RESTRICT", "SET NULL", "SET DEFAULT", "NO ACTION"]
+
+/// The attributes that go only on a relation.
+priv const ON_RELATION: [str; 7] =
+    ["here", "there", "through", "order", "tree", "on_delete", "on_update"]
+
+/// What a field of an embedded struct can say.
+priv const ON_EMBEDDED: [str; 6] = ["column", "was", "sql_type", "default", "unique", "index"]
+
+/// A field that is a column.
+priv struct PlannedColumn {
+    /// Its name in `Post.c()`.
+    field: str,
+    /// The field of the entity, and the field of the struct embedded in it, or empty.
+    outer: str,
+    inside: str,
+    name: str,
+    /// The field's type.
+    whole: std.meta.Ty,
+    /// The same without `Option`.
+    inner: std.meta.Ty,
+    /// What an insert says about it.
+    given: Given,
+    was: str,
+    sql_type: str,
+    default: str,
+    identity: bool,
+}
+
+/// Who decides what a column has in a new row.
+@derive(Copy, Eq)
+priv enum Given {
+    /// The row itself has to say it.
+    Always,
+    /// The row says it, or it's `NULL`.
+    OrNull,
+    /// The row says it, or the column's default applies.
+    OrDefault,
+    /// Never the row.
+    Never,
+}
+
+/// A field that is a relation.
+priv struct PlannedRelation {
+    field: str,
+    other: std.meta.Ty,
+    many: bool,
+    /// The columns that have to be equal: one here, and one in the other table.
+    mine: str,
+    theirs: str,
+    /// The type of the field behind `mine`.
+    mine_ty: std.meta.Ty,
+    /// The join entity that connects the two columns, if they aren't compared directly.
+    through: Option<PlannedJoin>,
+    /// A column of the other table, or empty.
+    order: str,
+    /// Whether `mine` is a foreign key, and what it does.
+    here: bool,
+    on_delete: str,
+    on_update: str,
+}
+
+/// The way over a join entity, and its columns that have what each side does.
+priv struct PlannedJoin { entity: std.meta.Ty, from: str, to: str }
+
+/// How the rows of a tree belong to each other: the column with the parent's key, the field with
+/// the children, and the column that sorts those, or empty.
+priv struct PlannedTree { parent: str, children: str, order: str }
+
+priv struct PlannedKey { field: str, column: str, ty: std.meta.Ty }
+
+priv struct Plan {
+    table: str,
+    was: str,
+    /// Columns with `,` between them, and `;` between rules.
+    uniques: str,
+    indexes: str,
+    /// The fields of the primary key.
+    keys: Vec<PlannedKey>,
+    /// Whether the key is an `aorta.Id` alone, which an insert makes.
+    makes_key: bool,
+    /// The column that every update writes, or empty.
+    updated: str,
+    /// The column that says when a row was soft-deleted, or empty.
+    deleted: str,
+    /// The column with the row version, or empty, and what it holds.
+    version: str,
+    version_ty: Option<std.meta.Ty>,
+    columns: Vec<PlannedColumn>,
+    relations: Vec<PlannedRelation>,
+    tree: Option<PlannedTree>,
+}
+
+priv fn refused(field: str, reason: str) -> std.meta.Refused {
+    std.meta.Refused { field: field.clone(), reason: reason.clone() }
+}
+
+/// What a relation's field holds, and whether it can be several rows. `.None` for a column.
+priv fn relation_of(s: std.meta.Schema, f: std.meta.Field) -> Option<(std.meta.Ty, bool)> {
+    if std.meta.instance_item(s, f.ty, "aorta.orm.Many") is .Some(other) {
+        return .Some((other, true))
+    }
+
+    if std.meta.instance_item(s, f.ty, "aorta.orm.One") is .Some(other) {
+        return .Some((other, false))
+    }
+
+    .None
+}
+
+priv fn is_name(text: str) -> bool { (try sql.validate_ident(text)).is_ok() }
+
+priv fn column_name(f: std.meta.Field) -> str fails { std.meta.Refused } {
+    let name = std.meta.attr_str(f.attrs, "column", f.name)?
+    if !is_name(name) { fail refused(f.name, "`$name` can't be a column's name") }
+    name
+}
+
+priv fn fields_of(s: std.meta.Schema, def: std.meta.Def) -> Vec<std.meta.Field> {
+    match std.meta.def_info(s, def).shape { .Struct { fields, .. } => fields, _ => [] }
+}
+
+/// A field, or one of a struct embedded in `outer`, as if it were the entity's own.
+priv struct Placed { field: std.meta.Field, outer: str, inside: str }
+
+/// `fields` with those of embedded structs in their place.
+priv fn placed(s: std.meta.Schema, fields: Vec<std.meta.Field>) -> Vec<Placed>
+    fails { std.meta.Refused }
+{
+    let out: Vec<Placed> = []
+    for f in fields {
+        if !std.meta.attr_bool(f.attrs, "embedded")? {
+            out.push(Placed { field: f.clone(), outer: f.name.clone(), inside: "" })
+            continue
+        }
+
+        for a in f.attrs {
+            if a.key != "embedded" && a.key != "column" {
+                fail refused(f.name, "`${a.key}` goes on a field of the embedded struct")
+            }
+        }
+
+        let prefix = column_name(f)?
+        for x in embedded_fields(s, f)? {
+            let name = "${prefix}_${column_name(x)?}"
+            let was = std.meta.attr_str(x.attrs, "was", "")?
+
+            let attrs = [a.clone() for a in x.attrs if a.key != "column" && a.key != "was"]
+            attrs.push(std.meta.AttrArg { key: "column", value: .Str { value: name } })
+            if was != "" {
+                attrs.push(std.meta.AttrArg {
+                    key: "was",
+                    value: .Str { value: "${prefix}_$was" },
+                })
+            }
+
+            out.push(Placed {
+                field: std.meta.Field { name: "${f.name}_${x.name}", attrs, ..x.clone() },
+                outer: f.name.clone(),
+                inside: x.name.clone(),
+            })
+        }
+    }
+
+    out
+}
+
+/// The fields of the struct that `f` embeds.
+priv fn embedded_fields(s: std.meta.Schema, f: std.meta.Field) -> Vec<std.meta.Field>
+    fails { std.meta.Refused }
+{
+    if std.meta.instance_item(s, f.ty, "std.Option") is .Some(_) {
+        fail refused(f.name, "an embedded struct can't be an `Option`, but its fields can")
+    }
+
+    let fields: Vec<std.meta.Field> = match s.types[f.ty.id] {
+        .Named { def, .. } => fields_of(s, def)
+        _ => []
+    }
+    if fields.is_empty() { fail refused(f.name, "`embedded` goes on a struct with fields") }
+
+    for x in fields {
+        if relation_of(s, x) is .Some(_) {
+            fail refused(f.name, "an embedded struct can't have relations, such as `${x.name}`")
+        }
+
+        for a in x.attrs {
+            if !ON_EMBEDDED.to_vec().contains(a.key) {
+                fail refused(
+                    f.name,
+                    "`${a.key}` can't go on `${x.name}`, inside an embedded struct",
+                )
+            }
+        }
+    }
+
+    fields
+}
+
+/// The columns and relations that the entity `def` says it has.
+priv fn placed_fields_of(s: std.meta.Schema, def: std.meta.Def) -> Vec<std.meta.Field>
+    fails { std.meta.Refused }
+{
+    [p.field.clone() for p in placed(s, fields_of(s, def))?]
+}
+
+/// The primary key among `fields`: those marked `pk`, or else `id`.
+priv fn keys_among(fields: Vec<std.meta.Field>, owner: str, at: str) -> Vec<std.meta.Field>
+    fails { std.meta.Refused }
+{
+    let marked = [f.clone() for f in fields if std.meta.attr_bool(f.attrs, "pk")?]
+    if !marked.is_empty() { return marked }
+
+    let id = fields.find({ f => f.name == "id" })
+        ?? fail refused(at, "$owner needs a primary key: a field `id`, or one with `pk: true`")
+    [id]
+}
+
+/// The one field of the primary key among `fields`, for a relation.
+priv fn key_among(fields: Vec<std.meta.Field>, owner: str, at: str) -> std.meta.Field
+    fails { std.meta.Refused }
+{
+    let keys = keys_among(fields, owner, at)?
+    if keys.len() > 1 {
+        fail refused(
+            at,
+            "the primary key of $owner has several fields, and a relation can only lead to one",
+        )
+    }
+
+    keys[0].clone()
+}
+
+/// The field of `fields` that `key: name` on `at` refers to. It has to be a column.
+priv fn named_field(
+    s: std.meta.Schema,
+    fields: Vec<std.meta.Field>,
+    owner: str,
+    name: str,
+    at: str,
+) -> std.meta.Field
+    fails { std.meta.Refused }
+{
+    let found = fields.find({ f => f.name == name })
+        ?? fail refused(at, "$owner has no field `$name`")
+
+    if relation_of(s, found) is .Some(_) {
+        fail refused(at, "`$name` of $owner is a relation, not a column")
+    }
+
+    found
+}
+
+priv fn action_of(f: std.meta.Field, key: str, here: str) -> str fails { std.meta.Refused } {
+    let found = std.meta.attr_str(f.attrs, key, "")?
+    if found != "" && here == "" { fail refused(f.name, "`$key` goes next to `here`") }
+
+    if found != "" && !ACTIONS.to_vec().contains(found) {
+        fail refused(f.name, "`$key` can be ${std.text.join(ACTIONS.to_vec(), ", ")}")
+    }
+
+    found
+}
+
+/// The columns of the fields that `key` on the struct names, as rules.
+priv fn rules_of(s: std.meta.Schema, key: str, fields: Vec<std.meta.Field>, owner: str) -> Vec<str>
+    fails { std.meta.Refused }
+{
+    let out: Vec<str> = []
+    for rule in std.meta.attr_str(std.meta.def_attrs(s, s.target), key, "")?.split(";") {
+        if rule.trim() == "" { continue }
+
+        let columns: Vec<str> = []
+        for name in rule.split(",") {
+            let column = column_name(named_field(s, fields, owner, name.trim(), "")?)?
+            if columns.contains(column) { fail refused("", "`$key` names `${name.trim()}` twice") }
+            columns.push(column)
+        }
+
+        if columns.len() < 2 {
+            fail refused("", "`$key` is for several fields. For one, mark that field")
+        }
+
+        out.push(std.text.join(columns, ","))
+    }
+
+    out
+}
+
+priv fn planned_relation(
+    s: std.meta.Schema,
+    f: std.meta.Field,
+    other: std.meta.Ty,
+    many: bool,
+    own_name: str,
+    own: Vec<std.meta.Field>,
+) -> PlannedRelation
+    fails { std.meta.Refused }
+{
+    let .Named { def, .. } = s.types[other.id] else {
+        fail refused(f.name, "a relation leads to another entity")
+    }
+
+    let other_name = std.meta.def_info(s, def).name
+    let theirs = placed_fields_of(s, def)?
+
+    let here = std.meta.attr_str(f.attrs, "here", "")?
+    let there = std.meta.attr_str(f.attrs, "there", "")?
+    let through = std.meta.attr_str(f.attrs, "through", "")?
+    let order = std.meta.attr_str(f.attrs, "order", "")?
+
+    if through != "" {
+        if !many { fail refused(f.name, "`through` can lead to several rows: use a `Many`") }
+        if here != "" || there != "" {
+            fail refused(
+                f.name,
+                "use `through` alone: the join entity's own relations say which fields connect the two",
+            )
+        }
+    } else if many && here != "" {
+        fail refused(f.name, "`here` leads to one row, so this has to be a `One`")
+    }
+
+    if through == "" && (here == "") == (there == "") {
+        fail refused(
+            f.name,
+            "say which field connects the two: `here` for a field of $own_name, or `there` for a field of $other_name",
+        )
+    }
+
+    if !many && order != "" { fail refused(f.name, "`order` sorts the rows of a `Many`") }
+
+    let on_delete = action_of(f, "on_delete", here)?
+    let on_update = action_of(f, "on_update", here)?
+    let sorted_by = if order == "" {
+        ""
+    } else {
+        column_name(named_field(s, theirs, other_name, order, f.name)?)?
+    }
+
+    if through != "" {
+        let join = planned_join(s, f, through, def, own_name, own)?
+        let mine = key_among(own, own_name, f.name)?
+
+        return PlannedRelation {
+            field: f.name.clone(),
+            other,
+            many,
+            mine: column_name(mine)?,
+            theirs: column_name(key_among(theirs, other_name, f.name)?)?,
+            mine_ty: mine.ty,
+            through: .Some(join),
+            order: sorted_by,
+            here: false,
+            on_delete,
+            on_update,
+        }
+    }
+
+    let (mine, key) = if here != "" {
+        let mine = named_field(s, own, own_name, here, f.name)?
+        let key = key_among(theirs, other_name, f.name)?
+
+        let clears = on_delete == "SET NULL" || on_update == "SET NULL"
+        if clears && std.meta.instance_item(s, mine.ty, "std.Option") is .None {
+            fail refused(f.name, "`SET NULL` needs `$here` to be an `Option`")
+        }
+
+        (mine, key)
+    } else {
+        let field = named_field(s, theirs, other_name, there, f.name)?
+        let keys = keys_among(theirs, other_name, f.name)?
+        let is_key = keys.len() == 1 && keys[0].name == field.name
+
+        if !many && !is_key && !std.meta.attr_bool(field.attrs, "unique")? {
+            fail refused(
+                f.name,
+                "several rows of $other_name can have the same `$there`: use a `Many`, or mark that field `unique: true`",
+            )
+        }
+
+        (key_among(own, own_name, f.name)?, field)
+    }
+
+    PlannedRelation {
+        field: f.name.clone(),
+        other,
+        many,
+        mine: column_name(mine)?,
+        theirs: column_name(key)?,
+        mine_ty: mine.ty,
+        through: .None,
+        order: sorted_by,
+        here: here != "",
+        on_delete,
+        on_update,
+    }
+}
+
+/// What `through: "post_tags.tag"` on `f` says about the way to the entity `other`.
+priv fn planned_join(
+    s: std.meta.Schema,
+    f: std.meta.Field,
+    through: str,
+    other: std.meta.Def,
+    own_name: str,
+    own: Vec<std.meta.Field>,
+) -> PlannedJoin
+    fails { std.meta.Refused }
+{
+    let steps = through.split(".")
+    if steps.len() != 2 {
+        fail refused(f.name, "write `through` as two relations, such as \"post_tags.tag\"")
+    }
+
+    let first = own.find({ x => x.name == steps[0] })
+        ?? fail refused(f.name, "$own_name has no field `${steps[0]}`")
+
+    let from = std.meta.attr_str(first.attrs, "there", "")?
+    let .Some((join, true)) = relation_of(s, first) else {
+        fail refused(f.name, "`${steps[0]}` has to be the `Many` with the join entity's rows")
+    }
+    if from == "" {
+        fail refused(f.name, "`${steps[0]}` has to be the `Many` with the join entity's rows")
+    }
+
+    let .Named { def, .. } = s.types[join.id] else {
+        fail refused(f.name, "a relation leads to another entity")
+    }
+
+    let join_name = std.meta.def_info(s, def).name
+    let fields = placed_fields_of(s, def)?
+    let second = fields.find({ x => x.name == steps[1] })
+        ?? fail refused(f.name, "$join_name has no field `${steps[1]}`")
+
+    let to = std.meta.attr_str(second.attrs, "here", "")?
+    let leads_there = relation_of(s, second) is .Some((end, false))
+        && s.types[end.id] is .Named { def: found, .. }
+        && found.id == other.id
+
+    if to == "" || !leads_there || def.id == other.id {
+        fail refused(
+            f.name,
+            "`${steps[1]}` of $join_name has to be a `One<${std.meta.def_info(s, other).name}>` with `here`",
+        )
+    }
+
+    PlannedJoin {
+        entity: join,
+        from: column_name(named_field(s, fields, join_name, from, f.name)?)?,
+        to: column_name(named_field(s, fields, join_name, to, f.name)?)?,
+    }
+}
+
+priv fn is_a(s: std.meta.Schema, ty: std.meta.Ty, path: str) -> bool {
+    s.types[ty.id] is .Named { def, .. } && std.meta.def_info(s, def).path == path
+}
+
+/// Whether `ty` is an `i32` or an `i64`.
+priv fn is_integer(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    s.types[ty.id] is .Scalar { kind: .I32 } || s.types[ty.id] is .Scalar { kind: .I64 }
+}
+
+priv fn given_by(s: std.meta.Schema, f: std.meta.Field, keys: Vec<str>) -> Given
+    fails { std.meta.Refused }
+{
+    let created = std.meta.attr_bool(f.attrs, "created")?
+    let updated = std.meta.attr_bool(f.attrs, "updated")?
+    let has_default = std.meta.attr_str(f.attrs, "default", "")? != ""
+
+    if created || updated {
+        if created && updated {
+            fail refused(
+                f.name,
+                "use `updated` alone: the time of the last change starts as the time the row was made",
+            )
+        }
+
+        if has_default {
+            fail refused(f.name, "`created` and `updated` columns already have a default")
+        }
+
+        if !is_a(s, f.ty, "std.time.Timestamp") {
+            fail refused(f.name, "`created` and `updated` are for a `std.time.Timestamp`")
+        }
+
+        return .Never
+    }
+
+    if std.meta.attr_bool(f.attrs, "identity")? {
+        if has_default { fail refused(f.name, "the database counts an `identity` column itself") }
+        if !is_integer(s, f.ty) {
+            fail refused(f.name, "an `identity` column is an `i32` or an `i64`")
+        }
+
+        return .Never
+    }
+
+    if std.meta.attr_bool(f.attrs, "deleted")? {
+        let is_time = std.meta.instance_item(s, f.ty, "std.Option") is .Some(inner)
+            && is_a(s, inner, "std.time.Timestamp")
+        if !is_time {
+            fail refused(f.name, "a `deleted` column is an `Option<std.time.Timestamp>`")
+        }
+        if has_default { fail refused(f.name, "a `deleted` column starts as `NULL`") }
+
+        return .Never
+    }
+
+    if std.meta.attr_bool(f.attrs, "version")? {
+        if has_default { fail refused(f.name, "a `version` column already has a default") }
+        if !is_integer(s, f.ty) { fail refused(f.name, "a row version is an `i32` or an `i64`") }
+
+        return .Never
+    }
+
+    if has_default { return .OrDefault }
+    if keys == [f.name.clone()] && is_a(s, f.ty, "aorta.Id") { return .Never }
+
+    if std.meta.instance_item(s, f.ty, "std.Option") is .Some(_) { .OrNull } else { .Always }
+}
+
+priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    if s.fields().is_empty() {
+        fail refused("", "@derive(aorta.orm.Entity) goes on a struct with fields")
+    }
+
+    let all = placed(s, s.fields())?
+    let fields = [p.field.clone() for p in all]
+
+    std.meta.check_target_non_generic(s, "aorta.orm.Entity")?
+
+    let on_struct = std.meta.def_attrs(s, s.target)
+    for a in on_struct {
+        if !ON_STRUCT.to_vec().contains(a.key) {
+            fail refused("", "`${a.key}` goes on a field, not on the struct")
+        }
+    }
+
+    let table = std.meta.attr_str(on_struct, "table", "")?
+    if table == "" { fail refused("", "say which table: @aorta.orm.Entity(table: \"...\")") }
+    if !is_name(table) { fail refused("", "`$table` can't be a table's name") }
+
+    let keys = keys_among(fields, info.name, "")?
+    let key_names = [k.name.clone() for k in keys]
+    for k in keys {
+        if relation_of(s, k) is .Some(_) { fail refused(k.name, "a relation can't be a primary key") }
+        if std.meta.instance_item(s, k.ty, "std.Option") is .Some(_) {
+            fail refused(k.name, "a primary key can't be NULL")
+        }
+    }
+
+    let was = std.meta.attr_str(on_struct, "was", "")?
+    let uniques = rules_of(s, "unique_together", fields, info.name)?
+    let indexes = rules_of(s, "index_together", fields, info.name)?
+
+    let updated: str = ""
+    let deleted: str = ""
+    let version: str = ""
+    let version_ty: Option<std.meta.Ty> = .None
+    let columns: Vec<PlannedColumn> = []
+    let relations: Vec<PlannedRelation> = []
+    for p in all {
+        let f = p.field.clone()
+        let relation = relation_of(s, f)
+
+        for a in f.attrs {
+            if a.key != "was" && ON_STRUCT.to_vec().contains(a.key) {
+                fail refused(f.name, "`${a.key}` goes on the struct, not on a field")
+            }
+
+            let for_relation = ON_RELATION.to_vec().contains(a.key)
+            if for_relation && relation is .None {
+                fail refused(
+                    f.name,
+                    "`${a.key}` is for relations, which are a `One` or a `Many`",
+                )
+            }
+
+            if !for_relation && relation is .Some(_) {
+                fail refused(f.name, "`${a.key}` is for columns")
+            }
+        }
+
+        if relation is .Some((other, many)) {
+            relations.push(planned_relation(s, f, other, many, info.name, fields)?)
+            continue
+        }
+
+        let name = column_name(f)?
+        if columns.any({ c => c.name == name }) {
+            fail refused(f.name, "another field already has the column `$name`")
+        }
+
+        if std.meta.attr_bool(f.attrs, "updated")? {
+            if updated != "" {
+                fail refused(f.name, "only one column can say when a row last changed")
+            }
+
+            updated = name.clone()
+        }
+
+        let unique = std.meta.attr_bool(f.attrs, "unique")?
+        let index = std.meta.attr_bool(f.attrs, "index")?
+        if (unique || index) && key_names == [f.name.clone()] {
+            fail refused(f.name, "a primary key is already unique and indexed")
+        }
+
+        if unique && index {
+            fail refused(f.name, "`unique` already makes finding rows by it fast")
+        }
+
+        if unique { uniques.push(name.clone()) }
+        if index { indexes.push(name.clone()) }
+
+        let timed = std.meta.attr_bool(f.attrs, "created")?
+            || std.meta.attr_bool(f.attrs, "updated")?
+        if std.meta.attr_bool(f.attrs, "deleted")? {
+            if deleted != "" {
+                fail refused(f.name, "only one column can say when a row was soft-deleted")
+            }
+
+            deleted = name.clone()
+        }
+
+        let versioned = std.meta.attr_bool(f.attrs, "version")?
+        if versioned {
+            if version != "" { fail refused(f.name, "only one column can be the row version") }
+            if key_names.contains(f.name) { fail refused(f.name, "a primary key never changes") }
+            version = name.clone()
+            version_ty = .Some(f.ty)
+        }
+
+        let default = if timed {
+            "now()"
+        } else if versioned {
+            "1"
+        } else {
+            std.meta.attr_str(f.attrs, "default", "")?
+        }
+
+        columns.push(PlannedColumn {
+            field: f.name.clone(),
+            outer: p.outer.clone(),
+            inside: p.inside.clone(),
+            name,
+            whole: f.ty,
+            inner: std.meta.instance_item(s, f.ty, "std.Option") ?? f.ty,
+            // An insert says the whole struct or nothing.
+            given: if p.inside == "" { given_by(s, f, key_names)? } else { .Always },
+            was: std.meta.attr_str(f.attrs, "was", "")?,
+            sql_type: std.meta.attr_str(f.attrs, "sql_type", "")?,
+            default,
+            identity: std.meta.attr_bool(f.attrs, "identity")?,
+        })
+    }
+
+    let makes_key = keys.len() == 1
+        && is_a(s, keys[0].ty, "aorta.Id")
+        && given_by(s, keys[0], key_names)? == .Never
+
+    Plan {
+        table,
+        was,
+        uniques: std.text.join(uniques, ";"),
+        indexes: std.text.join(indexes, ";"),
+        keys: [
+            PlannedKey { field: k.name.clone(), column: column_name(k)?, ty: k.ty }
+            for k in keys
+        ],
+        makes_key,
+        updated,
+        deleted,
+        version,
+        version_ty,
+        columns,
+        relations,
+        tree: planned_tree(s, fields, info.name)?,
+    }
+}
+
+priv fn planned_tree(
+    s: std.meta.Schema,
+    fields: Vec<std.meta.Field>,
+    own_name: str,
+) -> Option<PlannedTree>
+    fails { std.meta.Refused }
+{
+    let marked = [f.clone() for f in fields if std.meta.attr_bool(f.attrs, "tree")?]
+    if marked.is_empty() { return .None }
+    if marked.len() > 1 { fail refused(marked[1].name, "$own_name can only be one tree") }
+
+    let up = marked[0].clone()
+    let here = std.meta.attr_str(up.attrs, "here", "")?
+    let leads_up = relation_of(s, up) is .Some((other, false)) && is_target(s, other)
+    if here == "" || !leads_up {
+        fail refused(
+            up.name,
+            "`tree` goes on the `One<$own_name>` that leads to a row's parent, next to `here`",
+        )
+    }
+
+    let parent = named_field(s, fields, own_name, here, up.name)?
+    if std.meta.instance_item(s, parent.ty, "std.Option") is .None {
+        fail refused(up.name, "`$here` has to be an `Option`, because the first row has no parent")
+    }
+
+    for f in fields {
+        let leads_down = relation_of(s, f) is .Some((other, true)) && is_target(s, other)
+        if !leads_down || std.meta.attr_str(f.attrs, "there", "")? != here { continue }
+
+        let order = std.meta.attr_str(f.attrs, "order", "")?
+        return .Some(PlannedTree {
+            parent: column_name(parent)?,
+            children: f.name.clone(),
+            order: if order == "" {
+                ""
+            } else {
+                column_name(named_field(s, fields, own_name, order, f.name)?)?
+            },
+        })
+    }
+
+    fail refused(
+        up.name,
+        "a tree needs a `Many<$own_name>` with `there: \"$here\"` for the rows below",
+    )
+}
+
+/// Whether `ty` is the struct that the deriver is for.
+priv fn is_target(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    std.meta.is_self(s, ty) || (s.types[ty.id] is .Named { def, .. } && def.id == s.target.id)
+}
