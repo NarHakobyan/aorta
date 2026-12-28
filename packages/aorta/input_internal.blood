@@ -29,7 +29,7 @@ pub fn aorta.internal.closed_clean(
 
         for key in keys.view_of() {
             // `?lang` belongs to the server, on any route: see `language_of`.
-            if object.raw.spelled && key == "lang" { continue }
+            if object.raw.source is .Query && key == "lang" { continue }
 
             if !names.contains(key) {
                 add_error(mut errors, path(object.raw.at, key), "unknown", "isn't a known field")
@@ -55,7 +55,7 @@ priv fn member(object: aorta.internal.Object, name: str, how: aorta.Input.Attrs)
     aorta.Raw {
         value,
         at: path(object.raw.at, name),
-        spelled: object.raw.spelled,
+        source: object.raw.source,
         how: how.clone(),
     }
 }
@@ -203,7 +203,7 @@ pub fn aorta.internal.from_json<T: aorta.Input>(bytes: [u8], mut at: u64, depth:
     let start = at
     let value = std.Json.from_json_at<std.json.Value>(bytes, mut at, depth)?
 
-    match move read_whole<T>(value, false) {
+    match move read_whole<T>(value, .Json) {
         .Ok(v) => move v
         // `http` puts these in its 422.
         // [[aorta.response]] recognises the field and shows the errors.
@@ -260,7 +260,7 @@ priv fn object_from(pairs: [(str, str)]) -> std.json.Value {
 pub fn aorta.internal.from_pairs<T: aorta.Input>(pairs: [(str, str)]) -> T
     fails { http.QueryError }
 {
-    match move read_whole<T>(object_from(pairs), true) {
+    match move read_whole<T>(object_from(pairs), .Query) {
         .Ok(v) => move v
         .Err(errors) => {
             fail http.QueryError.InvalidField {

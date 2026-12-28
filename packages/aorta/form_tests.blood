@@ -65,6 +65,16 @@ test "form fields are validated like any other input" {
     assert [e.field.clone() for e in res.json<Refusal>()?.errors] == ["name", "age", "nick"]
 }
 
+test "only a query string may have a lang that nobody asked for" {
+    let res = send(
+        "multipart/form-data; boundary=XX",
+        FORM.replace("name=\"avatar\"; filename=\"a.png\"", "name=\"lang\""),
+    )?
+
+    assert res.status == 422
+    assert [e.field.clone() for e in res.json<Refusal>()?.errors] == ["lang"]
+}
+
 test "a broken form is refused, not guessed at" {
     for (kind, body) in [
         ("multipart/form-data", FORM),

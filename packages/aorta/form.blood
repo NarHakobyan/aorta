@@ -32,7 +32,7 @@ pub fn read_form<T: Input>(req: http.Request) -> Form<T> needs { Refusals } fail
             std.json.Bad { .. } => fail refuse(400, "error.malformedJson")
         }
 
-        return Form { value: checked<T>(value, false)?, files: [] }
+        return Form { value: checked<T>(value, .Json)?, files: [] }
     }
 
     if !media.starts_with("multipart/form-data") { fail refuse(415, "error.unsupportedMediaType") }
@@ -63,14 +63,14 @@ pub fn read_form<T: Input>(req: http.Request) -> Form<T> needs { Refusals } fail
         }
     }
 
-    Form { value: checked<T>(object_from(fields), true)?, files }
+    Form { value: checked<T>(object_from(fields), .Form)?, files }
 }
 
-priv fn checked<T: Input>(move value: std.json.Value, spelled: bool) -> T
+priv fn checked<T: Input>(move value: std.json.Value, source: Source) -> T
     needs { Refusals }
     fails { Refused }
 {
-    match move read_whole<T>(value, spelled) {
+    match move read_whole<T>(value, source) {
         .Ok(found) => move found
         .Err(errors) => fail refuse_fields(errors)
     }

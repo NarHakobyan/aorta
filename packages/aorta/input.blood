@@ -70,21 +70,26 @@ pub struct Raw {
     priv value: Option<std.json.Value>,
     /// Where it is, for messages: `address.city`.
     priv at: str,
-    /// Whether it comes from a query string, where numbers and booleans are text.
-    priv spelled: bool,
+    priv source: Source,
     priv how: Input.Attrs,
 }
+
+/// Where an input comes from. Only JSON has numbers and booleans: elsewhere they're text.
+@derive(Copy)
+priv enum Source { Json, Query, Form }
+
+priv fn Raw.is_spelled(raw: Raw) -> bool { !(raw.source is .Json) }
 
 /// Reads a whole body, query string or form as `T`, or answers everything that's wrong with it.
 priv fn read_whole<T: Input>(
     move value: std.json.Value,
-    spelled: bool,
+    source: Source,
 ) -> Result<T, Vec<FieldError>> {
     let errors = FieldErrors { found: [] }
     let raw = Raw {
         value: .Some(value),
         at: "",
-        spelled,
+        source,
         how: Input.Attrs {},
     }
 
@@ -109,7 +114,7 @@ priv fn wrong(raw: Raw, mut errors: FieldErrors, code: str, message: str) {
 }
 
 priv fn spelled_text(raw: Raw) -> Option<str> {
-    if raw.spelled { text_in(raw) } else { .None }
+    if raw.is_spelled() { text_in(raw) } else { .None }
 }
 
 /// The text that was sent, without the spaces around it.
@@ -336,7 +341,7 @@ impl<T: Input> Input for Map<str, T> {
             let one = Raw {
                 value: .Some(value.clone()),
                 at: "${raw.at}.$key",
-                spelled: raw.spelled,
+                source: raw.source,
                 how: raw.how.clone(),
             }
 
@@ -361,7 +366,7 @@ impl<T: Input> Input for Vec<T> {
         let items: Vec<std.json.Value> = match raw.value {
             .Some(.List { items }) => items.view_of().to_vec()
             // `?tag=a` is a list with one item.
-            .Some(one) if raw.spelled => [one.clone()]
+            .Some(one) if raw.is_spelled() => [one.clone()]
             _ => {
                 wrong(raw, mut errors, "list", "must be a list")
                 return .None
@@ -376,7 +381,7 @@ impl<T: Input> Input for Vec<T> {
             let one = Raw {
                 value: .Some(item),
                 at: "${raw.at}[$i]",
-                spelled: raw.spelled,
+                source: raw.source,
                 how: raw.how.clone(),
             }
 
