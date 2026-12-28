@@ -237,6 +237,17 @@ let posts = Post.query()
 
 A relation is `.None` until `with` loads it, which takes one more query however many rows there are. Those queries can see changes made in between, unless they run in a transaction that is isolated from them.
 
+`with_query` gives a relation a query of its own, which can filter, sort and load further relations:
+
+```blood
+let users = User.query()
+    .with_query(User.r().posts, Post.query().order(Post.c().created_at, .Desc).page(3, 0).with(Post.r().user))
+    .all()?
+```
+
+- **A page counts for each row.** This loads the three newest posts of every user, not three in total.
+- **Nothing says that rows were left out.** A `Many` with some of its rows looks like one with all of them, and a `One` whose row was left out is `.Some(.None)`.
+
 ### Writes
 
 ```blood

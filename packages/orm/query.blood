@@ -10,11 +10,12 @@ pub fn Col.new<E: Entity, T: Column, F: Column>(name: str) -> Col<E, T, F> {
     Col { name: name.clone() }
 }
 
-/// A relation from `E` to `R`: `Post.r().author`.
-pub struct Rel<E, R> { priv name: str, priv mine: str, priv theirs: str }
+/// A relation from `E` to `R`: `Post.r().author`. `F` is the field's type, a `One<R>` or a
+/// `Many<R>`.
+pub struct Rel<E, R, F> { priv name: str, priv mine: str, priv theirs: str }
 
 /// For derived code.
-pub fn Rel.new<E: Entity, R: Entity>(name: str, mine: str, theirs: str) -> Rel<E, R> {
+pub fn Rel.new<E: Entity, R: Entity, F>(name: str, mine: str, theirs: str) -> Rel<E, R, F> {
     Rel { name: name.clone(), mine: mine.clone(), theirs: theirs.clone() }
 }
 
@@ -116,14 +117,14 @@ priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"",
 
 /// Holds for rows related to a row for which `c` holds:
 /// `Post.r().author.has(User.c().email.eq(email))`.
-pub fn Rel.has<E: Entity, R: Entity>(r: Rel<E, R>, c: Condition<R>) -> Condition<E> {
+pub fn Rel.has<E: Entity, R: Entity, F>(r: Rel<E, R, F>, c: Condition<R>) -> Condition<E> {
     Condition {
         made: sql"${column_of(E.table_name(), r.mine)} IN (SELECT ${column_of(R.table_name(), r.theirs)} FROM ${sql.ident(R.table_name())} ${sql.where_clause(c.made)})",
     }
 }
 
 /// Holds for rows with any related row.
-pub fn Rel.any<E: Entity, R: Entity>(r: Rel<E, R>) -> Condition<E> {
+pub fn Rel.any<E: Entity, R: Entity, F>(r: Rel<E, R, F>) -> Condition<E> {
     r.has(Condition { made: sql.frag("") })
 }
 
@@ -158,16 +159,21 @@ pub fn raw<E: Entity>(condition: sql.Query) -> Condition<E> {
 pub struct Query<E> {
     priv conditions: Vec<sql.Query>,
     priv orders: Vec<sql.Query>,
-    priv window: sql.Query,
-    priv relations: Vec<str>,
+    priv take: Option<u64>,
+    priv skip: u64,
+    priv relations: Vec<Loading>,
 }
+
+/// A relation to load, which of its rows, and what to load with those.
+priv struct Loading { relation: str, which: Which, inside: Vec<Loading> }
 
 /// For derived code: `Post.query()`.
 pub fn Query.new<E: Entity>() -> Query<E> {
     Query {
         conditions: [],
         orders: [],
-        window: sql.frag(""),
+        take: .None,
+        skip: 0,
         relations: [],
     }
 }
@@ -179,8 +185,36 @@ pub fn Query.filter<E: Entity>(move q: Query<E>, c: Condition<E>) -> Query<E> {
 }
 
 /// Loads `relation` with one more query, however many rows there are.
-pub fn Query.with<E: Entity, R: Entity>(move q: Query<E>, relation: Rel<E, R>) -> Query<E> {
-    q.relations.push(relation.name.clone())
+pub fn Query.with<E: Entity, R: Entity, F>(
+    move q: Query<E>,
+    relation: Rel<E, R, F>,
+) -> Query<E> {
+    q.with_query(relation, Query.new<R>())
+}
+
+/// Loads only the rows of `relation` that `which` finds, in its order, along with the relations
+/// that it loads itself:
+/// `.with_query(Post.r().comments, Comment.query().page(3, 0).with(Comment.r().author))`.
+///
+/// A page counts for each row of `E`, so this loads three comments for every post. Nothing in the
+/// rows says that some were left out. Loading a relation again replaces what was asked before.
+pub fn Query.with_query<E: Entity, R: Entity, F>(
+    move q: Query<E>,
+    relation: Rel<E, R, F>,
+    which: Query<R>,
+) -> Query<E> {
+    q.relations.retain({ l => l.relation != relation.name })
+    q.relations.push(Loading {
+        relation: relation.name.clone(),
+        which: Which {
+            conditions: which.conditions.clone(),
+            orders: which.orders.clone(),
+            take: which.take,
+            skip: which.skip,
+        },
+        inside: which.relations.clone(),
+    })
+
     q
 }
 
@@ -198,12 +232,18 @@ pub fn Query.order<E: Entity, T, F>(
 /// Answers at most `take` rows, after leaving out the first `skip`. Sort by something unique too,
 /// or pages can overlap.
 pub fn Query.page<E: Entity>(move q: Query<E>, take: u64, skip: u64) -> Query<E> {
-    q.window = sql"LIMIT $take OFFSET $skip"
+    q.take = .Some(take)
+    q.skip = skip
     q
 }
 
 pub fn Query.all<E: Entity + sql.Row>(q: Query<E>) -> Vec<E> needs { sql.Db } fails { sql.Error } {
-    found_by<E>(q, q.window)?
+    let window = match q.take {
+        .Some(take) => sql"LIMIT $take OFFSET ${q.skip}"
+        .None => sql.frag("")
+    }
+
+    found_by<E>(q, window)?
 }
 
 /// The first row, or `.None` when there's none.
@@ -229,18 +269,33 @@ priv fn found_by<E: Entity + sql.Row>(q: Query<E>, window: sql.Query) -> Vec<E>
         sql"${select_from<E>()} ${sql.where_all(q.conditions)} ${sql.order_by(q.orders)} $window"
             .query_as<E>()?
 
-    for relation in q.relations {
-        let wanted = Entity.wanted<E>(rows, relation)
-        let found = if wanted.is_empty() {
-            sql.Rows { columns: [], items: [] }
-        } else {
-            fetched(wanted)?
-        }
-
-        Entity.attach<E>(mut rows, relation, found)?
-    }
+    load(mut rows, q.relations, [])?
 
     rows
+}
+
+/// Loads `relations` of the rows where `path` ends, starting from `rows`.
+priv fn load<E: Entity>(mut rows: Vec<E>, relations: Vec<Loading>, path: Vec<str>)
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    for l in relations {
+        let there = path.clone()
+        there.push(l.relation.clone())
+
+        let keys = Keys { seen: Set.new(), values: [] }
+        for r in rows { Entity.keys_of<E>(r, there, 0, mut keys) }
+
+        let found = if keys.values.is_empty() {
+            sql.Rows { columns: [], items: [] }
+        } else {
+            fetched(Entity.wanted<E>(there, 0, keys.values, l.which))?
+        }
+
+        Entity.attach<E>(mut rows, there, 0, found)?
+
+        load(mut rows, l.inside, there)?
+    }
 }
 
 priv fn select_from<E: Entity>() -> sql.Query {

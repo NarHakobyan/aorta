@@ -1,0 +1,182 @@
+namespace aorta.orm
+
+priv fn slugs_of(posts: Many<Post>) -> Option<Vec<str>> {
+    let .Some(rows) = posts.rows else { return .None }
+    .Some([p.slug.clone() for p in rows])
+}
+
+priv fn names_of(folders: Many<Folder>) -> Option<Vec<str>> {
+    let .Some(rows) = folders.rows else { return .None }
+    .Some([f.name.clone() for f in rows])
+}
+
+test "a relation's own query loads relations of its rows" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script(ROWS)?
+
+            let users = User.query()
+                .order(User.c().id, .Asc)
+                .with(User.r().settings)
+                .with_query(User.r().posts, Post.query().with(Post.r().texts))
+                .all()?
+
+            assert slugs_of(users[0].posts) == .Some(["first", "second"])
+            assert slugs_of(users[1].posts) == .Some(["third"])
+            assert slugs_of(users[2].posts) == .Some([])
+            assert users[0].settings.row is .Some(.Some(_))
+            assert users[1].settings.row is .Some(.None)
+
+            let ada = users[0].posts.rows ?? []
+            assert [t.title.clone() for t in ada[0].texts.rows ?? []] == ["Hello", "Privet"]
+            assert (ada[1].texts.rows ?? fail std.NotFound {}).is_empty()
+
+            // Nobody asked for these.
+            assert ada[0].author.row is .None
+        }
+    }
+}
+
+test "rows that several others lead to each get their own relations" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script(ROWS)?
+
+            let posts = Post.query()
+                .order(Post.c().id, .Asc)
+                .with_query(Post.r().author, User.query().with(User.r().posts))
+                .all()?
+
+            let found: Vec<Option<Vec<str>>> = []
+            for p in posts {
+                let .Some(.Some(author)) = p.author.row else { fail std.NotFound {} }
+                found.push(slugs_of(author.view().posts))
+            }
+
+            assert found == [
+                .Some(["first", "second"]),
+                .Some(["first", "second"]),
+                .Some(["third"]),
+            ]
+        }
+    }
+}
+
+test "a relation's own query filters and sorts its rows" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script(ROWS)?
+
+            let users = User.query()
+                .order(User.c().id, .Asc)
+                .with_query(
+                    User.r().posts,
+                    Post.query().filter(Post.c().views.gt(5)).order(Post.c().views, .Desc),
+                )
+                .all()?
+
+            assert [slugs_of(u.posts) for u in users] == [
+                .Some(["second"]),
+                .Some(["third"]),
+                .Some([]),
+            ]
+
+            // A row that the relation leads to but the query leaves out counts as not there.
+            let posts = Post.query()
+                .order(Post.c().id, .Asc)
+                .with_query(Post.r().author, User.query().filter(User.c().role.eq(.Admin)))
+                .all()?
+
+            assert posts[0].author.row is .Some(.Some(_))
+            assert posts[2].author.row is .Some(.None)
+        }
+    }
+}
+
+test "a page of a relation counts for each row it starts from" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script(ROWS)?
+
+            let by_views = Post.query().order(Post.c().views, .Desc)
+            let users = User.query().order(User.c().id, .Asc)
+
+            let first = users.clone().with_query(User.r().posts, by_views.clone().page(1, 0)).all()?
+            assert [slugs_of(u.posts) for u in first] == [
+                .Some(["second"]),
+                .Some(["third"]),
+                .Some([]),
+            ]
+
+            let next = users.clone().with_query(User.r().posts, by_views.clone().page(5, 1)).all()?
+            assert [slugs_of(u.posts) for u in next] == [.Some(["first"]), .Some([]), .Some([])]
+
+            let none = users.with_query(User.r().posts, by_views.page(0, 0)).all()?
+            assert [slugs_of(u.posts) for u in none] == [.Some([]), .Some([]), .Some([])]
+        }
+    }
+}
+
+test "both ends of a relation can be the same table, however deep" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script(ROWS)?
+            let _ = Folder.insert(Folder.New { name: "seed", parent_id: .Some(id_of(33)) })?
+
+            let inside = Folder.r().folders
+            let roots = Folder.query()
+                .filter(Folder.c().parent_id.is_null())
+                .with_query(inside, Folder.query().with_query(inside, Folder.query().with(inside)))
+                .all()?
+
+            assert names_of(roots[0].folders) == .Some(["apple", "zebra"])
+
+            let children = roots[0].folders.rows ?? []
+            assert names_of(children[0].folders) == .Some(["seed"])
+            assert names_of(children[1].folders) == .Some([])
+
+            let seeds = children[0].folders.rows ?? []
+            assert names_of(seeds[0].folders) == .Some([])
+        }
+    }
+}
+
+test "loading a relation again replaces what was asked before" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script(ROWS)?
+
+            let users = User.query()
+                .order(User.c().id, .Asc)
+                .with_query(User.r().posts, Post.query().page(1, 0))
+                .with(User.r().posts)
+                .all()?
+
+            assert slugs_of(users[0].posts) == .Some(["first", "second"])
+        }
+    }
+}

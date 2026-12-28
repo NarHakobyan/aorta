@@ -443,6 +443,7 @@ pub fn derive_entity(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                 body("column_names", quote { [..$(columns.names)] }),
                 body("updated_name", quote { $(plan.updated) }),
                 body("value_of", columns.value_of),
+                body("keys_of", relations.keys_of),
                 body("wanted", relations.wanted),
                 body("attach", relations.attach),
             ],
@@ -752,6 +753,7 @@ priv struct RelationParts {
     handle_inits: Vec<std.meta.FieldInit>,
     /// The fields of a `Post` before anything is loaded.
     empty: Vec<std.meta.FieldInit>,
+    keys_of: std.meta.Expr,
     wanted: std.meta.Expr,
     attach: std.meta.Expr,
 }
@@ -769,48 +771,53 @@ priv fn relation_parts(
     let wanted = std.meta.declared_use(s, "aorta.orm.internal.wanted")?
     let nothing_wanted = std.meta.declared_use(s, "aorta.orm.internal.nothing_wanted")?
     let count = std.meta.declared_use(s, "aorta.orm.internal.count")?
+    let add_key = std.meta.declared_use(s, "aorta.orm.internal.add_key")?
+    let value_of = std.meta.declared_use(s, "aorta.orm.internal.value_of")?
+    let ends = std.meta.declared_use(s, "aorta.orm.internal.ends")?
+    let wanted_inside = std.meta.declared_use(s, "aorta.orm.internal.wanted_inside")?
+    let attach_inside = std.meta.declared_use(s, "aorta.orm.internal.attach_inside")?
 
     let vec = std.meta.declared_use(s, "std.Vec")?
     let option = std.meta.declared_use(s, "std.Option")?
     let u64_ty = std.meta.u64_ty(mut b)
 
-    let rows = std.meta.param(mut b, 0)
-    let which = std.meta.param(mut b, 1)
-    let found = std.meta.param(mut b, 2)
+    let first = std.meta.param(mut b, 0)
+    let second = std.meta.param(mut b, 1)
+    let third = std.meta.param(mut b, 2)
+    let fourth = std.meta.param(mut b, 3)
 
     let out = RelationParts {
         handles: [],
         handle_inits: [],
         empty: [],
+        keys_of: std.meta.unit(mut b),
         wanted: quote { $nothing_wanted() },
         attach: std.meta.unit(mut b),
     }
 
     for r in plan.relations {
-        let (ends, take, empty, entry) = if r.many {
-            (
-                std.meta.declared_use(s, "aorta.orm.internal.many_of")?,
-                std.meta.declared_use(s, "aorta.orm.internal.take_many")?,
-                std.meta.declared_use(s, "aorta.orm.internal.no_many")?,
-                vec,
-            )
-        } else {
-            (
-                std.meta.declared_use(s, "aorta.orm.internal.one_of")?,
-                std.meta.declared_use(s, "aorta.orm.internal.take_one")?,
-                std.meta.declared_use(s, "aorta.orm.internal.no_one")?,
-                option,
-            )
-        }
+        let kind: str = if r.many { "many" } else { "one" }
+        let one_or_many =
+            std.meta.declared_use(s, if r.many { "aorta.orm.Many" } else { "aorta.orm.One" })?
+        let connect = std.meta.declared_use(s, "aorta.orm.internal.${kind}_of")?
+        let take = std.meta.declared_use(s, "aorta.orm.internal.take_$kind")?
+        let empty = std.meta.declared_use(s, "aorta.orm.internal.no_$kind")?
+        let keys_of = std.meta.declared_use(s, "aorta.orm.internal.keys_of_$kind")?
+        let gather = std.meta.declared_use(s, "aorta.orm.internal.gather_$kind")?
+        let give = std.meta.declared_use(s, "aorta.orm.internal.give_$kind")?
+
+        let field_ty = generic_ty(mut b, one_or_many, [r.other])
 
         out.handles.push(std.meta.StructField {
             name: r.field.clone(),
-            ty: generic_ty(mut b, rel, [me, r.other]),
+            ty: generic_ty(mut b, rel, [me, r.other, field_ty]),
         })
 
         out.handle_inits.push(std.meta.FieldInit {
             name: r.field.clone(),
-            value: quote { $new_rel::<$me, $(r.other)>($(r.field), $(r.mine), $(r.theirs)) },
+            value: quote {
+                $new_rel::<$me, $(r.other), $field_ty>($(r.field), $(r.mine), $(r.theirs))
+            },
         })
 
         out.empty.push(std.meta.FieldInit {
@@ -818,29 +825,67 @@ priv fn relation_parts(
             value: quote { $empty::<$(r.other)>() },
         })
 
+        // keys_of(row, path, at, mut keys)
+        out.keys_of = quote {
+            if $second[$third] == $(r.field) {
+                if $ends($second, $third) {
+                    $add_key(mut $fourth, move $value_of::<$me>($first, $(r.mine)))
+                } else {
+                    $keys_of::<$(r.other)>($first.$(r.field), $second, $third, mut $fourth)
+                }
+            } else {
+                $(out.keys_of)
+            }
+        }
+
+        // wanted(path, at, keys, which)
         out.wanted = quote {
-            if $which == $(r.field) {
-                $wanted::<$me, $(r.other)>($rows, $(r.mine), $(r.theirs), $(r.order))
+            if $first[$second] == $(r.field) {
+                if $ends($first, $second) {
+                    $wanted::<$(r.other)>($(r.theirs), $(r.order), $third, $fourth)
+                } else {
+                    $wanted_inside::<$(r.other)>($first, $second, $third, $fourth)
+                }
             } else {
                 $(out.wanted)
             }
         }
 
         // A `Vec<Vec<Other>>` or a `Vec<Option<Other>>`, with one entry for each row.
-        let entry_ty = generic_ty(mut b, entry, [r.other])
+        let entry_ty = generic_ty(mut b, if r.many { vec } else { option }, [r.other])
         let entries = generic_ty(mut b, vec, [entry_ty])
+        let others = generic_ty(mut b, vec, [r.other])
+        let counts_ty = generic_ty(mut b, vec, [u64_ty])
 
+        // attach(mut rows, path, at, found)
         out.attach = quote {
-            if $which == $(r.field) {
-                let connected: $entries = $ends::<$me, $(r.other)>(
-                    $rows,
-                    $(r.mine),
-                    $(r.theirs),
-                    $found,
-                )?
+            if $second[$third] == $(r.field) {
+                let count: $u64_ty = $count::<$me>($first)
 
-                for i: $u64_ty in 0..$count::<$me>($rows) {
-                    $rows[i].$(r.field) = $take::<$(r.other)>(mut connected, i)
+                if $ends($second, $third) {
+                    let connected: $entries = $connect::<$me, $(r.other)>(
+                        $first,
+                        $(r.mine),
+                        $(r.theirs),
+                        $fourth,
+                    )?
+
+                    for i: $u64_ty in 0..count {
+                        $first[i].$(r.field) = $take::<$(r.other)>(mut connected, i)
+                    }
+                } else {
+                    let all: $others = []
+                    let counts: $counts_ty = []
+                    for i: $u64_ty in 0..count {
+                        $gather::<$(r.other)>(mut $first[i].$(r.field), mut all, mut counts)
+                    }
+
+                    $attach_inside::<$(r.other)>(mut all, $second, $third, $fourth)?
+
+                    for i: $u64_ty in 0..count {
+                        let last: $u64_ty = count - 1 - i
+                        $give::<$(r.other)>(mut $first[last].$(r.field), mut all, mut counts)
+                    }
                 }
             } else {
                 $(out.attach)

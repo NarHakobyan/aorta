@@ -72,8 +72,13 @@ pub struct Entity.Attrs {
         Col, Col.new, Rel, Rel.new, Many, One, Query, Query.new, sql.Row, std.Vec, std.Option,
         aorta.orm.internal.cell, aorta.orm.internal.stored, aorta.orm.internal.no_value,
         aorta.orm.internal.count, aorta.orm.internal.wanted, aorta.orm.internal.nothing_wanted,
+        aorta.orm.internal.value_of, aorta.orm.internal.add_key, aorta.orm.internal.ends,
+        aorta.orm.internal.wanted_inside, aorta.orm.internal.attach_inside,
+        aorta.orm.internal.keys_of_many, aorta.orm.internal.keys_of_one,
         aorta.orm.internal.many_of, aorta.orm.internal.one_of,
         aorta.orm.internal.take_many, aorta.orm.internal.take_one,
+        aorta.orm.internal.gather_many, aorta.orm.internal.gather_one,
+        aorta.orm.internal.give_many, aorta.orm.internal.give_one,
         aorta.orm.internal.no_many, aorta.orm.internal.no_one,
         TableColumn, aorta.orm.internal.table,
         aorta.orm.internal.table_column, aorta.orm.internal.link,
@@ -100,10 +105,27 @@ pub trait Entity {
     /// What `row` has in `column`.
     fn value_of(row: Self, column: str) -> sql.Val
 
-    /// Finds the rows that `relation` connects to `rows`. Empty when there can't be any.
-    fn wanted(rows: Vec<Self>, relation: str) -> sql.Query
-    /// Puts what [[Entity.wanted]] found into `rows`.
-    fn attach(mut rows: Vec<Self>, relation: str, found: sql.Rows) fails { sql.Error }
+    /// Adds to `keys` what the last relation of `path` needs to find its rows. `path` names a
+    /// relation of this entity at `at`, then one of the entity it leads to, and so on.
+    fn keys_of(row: Self, path: Vec<str>, at: u64, mut keys: Keys)
+
+    /// Finds the rows that the last relation of `path` connects to `keys`.
+    fn wanted(path: Vec<str>, at: u64, keys: Vec<sql.Val>, which: Which) -> sql.Query
+
+    /// Puts what [[Entity.wanted]] found where `path` ends.
+    fn attach(mut rows: Vec<Self>, path: Vec<str>, at: u64, found: sql.Rows) fails { sql.Error }
+}
+
+/// What the rows that a relation starts from have in its column, each value once.
+pub struct Keys { priv seen: Set<str>, priv values: Vec<sql.Val> }
+
+/// Which of the rows that a relation leads to are wanted, and in what order.
+pub struct Which {
+    priv conditions: Vec<sql.Query>,
+    priv orders: Vec<sql.Query>,
+    /// How many for each row that the relation starts from, or all of them.
+    priv take: Option<u64>,
+    priv skip: u64,
 }
 
 /// The rows of `T` that belong to this one. `rows` is `.None` until a query loads them.
@@ -139,32 +161,75 @@ pub fn aorta.orm.internal.count<E: Entity>(rows: Vec<E>) -> u64 { rows.len() }
 /// For derived code.
 pub fn aorta.orm.internal.nothing_wanted() -> sql.Query { sql.frag("") }
 
-/// For derived code: finds the rows of `R` whose `theirs` is the `mine` of one of `rows`.
-pub fn aorta.orm.internal.wanted<E: Entity, R: Entity>(
-    rows: Vec<E>,
-    mine: str,
+/// For derived code.
+pub fn aorta.orm.internal.value_of<E: Entity>(row: E, column: str) -> sql.Val {
+    E.value_of(row, column)
+}
+
+priv fn Keys.add(mut k: Keys, move key: sql.Val) {
+    if !(key is .Null) && k.seen.insert(std.text.show(key)) { k.values.push(move key) }
+}
+
+/// For derived code.
+pub fn aorta.orm.internal.add_key(mut keys: Keys, move key: sql.Val) { keys.add(move key) }
+
+/// For derived code.
+pub fn aorta.orm.internal.keys_of_many<T: Entity>(
+    from: Many<T>,
+    path: Vec<str>,
+    at: u64,
+    mut keys: Keys,
+) {
+    if from.rows is .Some(rows) {
+        for r in rows { Entity.keys_of<T>(r, path, at + 1, mut keys) }
+    }
+}
+
+/// For derived code.
+pub fn aorta.orm.internal.keys_of_one<T: Entity>(
+    from: One<T>,
+    path: Vec<str>,
+    at: u64,
+    mut keys: Keys,
+) {
+    if from.row is .Some(.Some(row)) { Entity.keys_of<T>(row.view(), path, at + 1, mut keys) }
+}
+
+/// For derived code: finds the rows of `R` whose `theirs` is one of `keys`.
+pub fn aorta.orm.internal.wanted<R: Entity>(
     theirs: str,
     order: str,
+    keys: Vec<sql.Val>,
+    which: Which,
 ) -> sql.Query {
-    let keys: Vec<sql.Val> = []
-    let seen: Set<str> = Set.new()
-    for r in rows {
-        let key = E.value_of(r, mine)
-        if !(key is .Null) && seen.insert(std.text.show(key)) { keys.push(key) }
+    let table = sql.ident(R.table_name())
+    let start = column_of(R.table_name(), theirs)
+    let sorted = sql.order_by(sorted_by<R>(which.orders, order))
+
+    let conditions: Vec<sql.Query> = [among(start, keys, true)]
+    conditions.append_cloned(which.conditions)
+
+    let .Some(take) = which.take else {
+        return sql"${select_from<R>()} ${sql.where_all(conditions)} $sorted"
     }
 
-    if keys.is_empty() { return sql.frag("") }
+    // LIMIT would count the rows of all keys together.
+    let placed =
+        sql"SELECT ${columns_of<R>()}, row_number() OVER (PARTITION BY $start $sorted) AS aorta_place FROM $table ${sql.where_all(conditions)}"
 
-    let sorted: Vec<sql.Query> = []
-    for c in [order.clone(), R.key_name()] {
-        if c != "" { sorted.push(column_of(R.table_name(), c)) }
-    }
+    sql"SELECT ${columns_of<R>()} FROM ($placed) AS $table WHERE aorta_place > ${which.skip} AND aorta_place - ${which.skip} <= $take ORDER BY aorta_place"
+}
 
-    sql"${select_from<R>()} WHERE ${among(column_of(R.table_name(), theirs), keys, true)} ${sql.order_by(sorted)}"
+/// `orders`, or the column `order` if there are none, and then the primary key.
+priv fn sorted_by<R: Entity>(orders: Vec<sql.Query>, order: str) -> Vec<sql.Query> {
+    let out = orders.clone()
+    if out.is_empty() && order != "" { out.push(column_of(R.table_name(), order)) }
+    out.push(column_of(R.table_name(), R.key_name()))
+    out
 }
 
 /// For derived code: for each of `rows`, those of `found` that belong to it.
-pub fn aorta.orm.internal.many_of<E: Entity, R: Entity + sql.Row>(
+pub fn aorta.orm.internal.many_of<E: Entity, R: Entity + sql.Row + std.Clone + std.Storable>(
     rows: Vec<E>,
     mine: str,
     theirs: str,
@@ -172,17 +237,56 @@ pub fn aorta.orm.internal.many_of<E: Entity, R: Entity + sql.Row>(
 ) -> Vec<Vec<R>>
     fails { sql.Error }
 {
-    let out: Vec<Vec<R>> = []
+    let keys: Vec<str> = []
+    let others = read_rows<R>(found)?
+    for r in others { keys.push(std.text.show(Entity.value_of<R>(r, theirs))) }
+
+    shared_out(rows, mine, keys, move others)
+}
+
+/// For each of `rows`, those of `others` whose key is its `mine`. `keys` has one for each of
+/// `others`.
+priv fn shared_out<E: Entity, R: std.Clone + std.Storable>(
+    rows: Vec<E>,
+    mine: str,
+    keys: Vec<str>,
+    move others: Vec<R>,
+) -> Vec<Vec<R>> {
     let places: Map<str, u64> = Map.new()
-    for i in 0..rows.len() {
-        out.push([])
-        places.insert(std.text.show(E.value_of(rows[i], mine)), i)
+    let groups: Vec<Vec<R>> = []
+    let i: u64 = 0
+    for r in move others {
+        let place = places.lookup(keys[i]) ?? groups.len()
+        if place == groups.len() {
+            places.insert(keys[i].clone(), place)
+            groups.push([])
+        }
+
+        groups[place].push(move r)
+        i += 1
     }
 
-    for r in move read_rows<R>(found)? {
-        if places.lookup(std.text.show(Entity.value_of<R>(r, theirs))) is .Some(i) {
-            out[i].push(move r)
+    // A row can be in `rows` several times, when others lead to it. Only the last one gets the
+    // group itself, and the others a copy.
+    let wanted = [places.lookup(std.text.show(E.value_of(r, mine))) for r in rows]
+    let left = Vec.filled<u64>(groups.len(), 0)
+    for w in wanted {
+        if w is .Some(place) { left[place] += 1 }
+    }
+
+    let out: Vec<Vec<R>> = []
+    for w in wanted {
+        let .Some(place) = w else {
+            out.push([])
+            continue
         }
+
+        left[place] -= 1
+        out.push(if left[place] == 0 {
+            std.mem.take(mut groups[place])
+        } else {
+            groups[place].clone()
+        })
     }
 
     out
@@ -223,4 +327,95 @@ pub fn aorta.orm.internal.take_one<T: Entity + std.Storable>(
     i: u64,
 ) -> One<T> {
     One { row: .Some(found[i].take().map({ move row => Box.new(move row) })) }
+}
+
+/// For derived code: [[Entity.wanted]] of the entity that a relation leads to.
+pub fn aorta.orm.internal.wanted_inside<T: Entity>(
+    path: Vec<str>,
+    at: u64,
+    keys: Vec<sql.Val>,
+    which: Which,
+) -> sql.Query {
+    Entity.wanted<T>(path, at + 1, keys, which)
+}
+
+/// For derived code: [[Entity.attach]] of the entity that a relation leads to.
+pub fn aorta.orm.internal.attach_inside<T: Entity>(
+    mut rows: Vec<T>,
+    path: Vec<str>,
+    at: u64,
+    found: sql.Rows,
+) fails { sql.Error } {
+    Entity.attach<T>(mut rows, path, at + 1, found)?
+}
+
+/// For derived code: whether `path` ends at `at`.
+pub fn aorta.orm.internal.ends(path: Vec<str>, at: u64) -> bool { at + 1 >= path.len() }
+
+/// For derived code: moves the rows of `from` to the end of `all`, and says how many in `counts`.
+pub fn aorta.orm.internal.gather_many<T: Entity + std.Storable>(
+    mut from: Many<T>,
+    mut all: Vec<T>,
+    mut counts: Vec<u64>,
+) {
+    let .Some(rows) = from.rows.take() else {
+        counts.push(0)
+        return
+    }
+
+    counts.push(rows.len())
+    all.append_move(move rows)
+    from.rows = .Some([])
+}
+
+/// For derived code: takes back what [[aorta.orm.internal.gather_many]] moved last.
+pub fn aorta.orm.internal.give_many<T: Entity + std.Storable>(
+    mut to: Many<T>,
+    mut all: Vec<T>,
+    mut counts: Vec<u64>,
+) {
+    let count = counts.pop() ?? 0
+    if count == 0 { return }
+
+    let rows: Vec<T> = []
+    for _ in 0..count {
+        if (try all.pop()) is .Ok(row) { rows.push(move row) }
+    }
+
+    rows.reverse()
+    to.rows = .Some(move rows)
+}
+
+/// For derived code: like [[aorta.orm.internal.gather_many]].
+pub fn aorta.orm.internal.gather_one<T: Entity + std.Storable>(
+    mut from: One<T>,
+    mut all: Vec<T>,
+    mut counts: Vec<u64>,
+) {
+    let .Some(found) = from.row.take() else {
+        counts.push(0)
+        return
+    }
+
+    from.row = .Some(.None)
+
+    let .Some(row) = move found else {
+        counts.push(0)
+        return
+    }
+
+    counts.push(1)
+    all.push(row.take())
+}
+
+/// For derived code: takes back what [[aorta.orm.internal.gather_one]] moved last.
+pub fn aorta.orm.internal.give_one<T: Entity + std.Storable>(
+    mut to: One<T>,
+    mut all: Vec<T>,
+    mut counts: Vec<u64>,
+) {
+    let count = counts.pop() ?? 0
+    if count == 0 { return }
+
+    if (try all.pop()) is .Ok(row) { to.row = .Some(.Some(Box.new(move row))) }
 }

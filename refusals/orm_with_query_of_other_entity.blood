@@ -1,0 +1,19 @@
+// expect: expected `aorta.orm.Query<program.User>`, found `aorta.orm.Query<program.Note>`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "users")
+struct User {
+    id: aorta.Id,
+}
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note {
+    id: aorta.Id,
+    user_id: aorta.Id,
+    @aorta.orm.Entity(here: "user_id")
+    user: aorta.orm.One<User>,
+}
+
+fn notes() -> aorta.orm.Query<Note> { Note.query().with_query(Note.r().user, Note.query()) }
