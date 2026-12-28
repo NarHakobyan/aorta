@@ -8,15 +8,90 @@ pub struct Migration {
     pub name: str,
     pub up: str,
     pub down: str,
+    /// Runs `up` and `down` without a transaction, which `CREATE INDEX CONCURRENTLY` needs. Each can
+    /// only be one statement then. If the program stops before the migration is written down, the
+    /// next run repeats it, so say `IF NOT EXISTS` or `IF EXISTS`.
+    pub outside_transaction: bool = false,
 }
 
 /// Runs those of `migrations` that haven't run yet, oldest first, and answers how many. Each one
-/// runs whole or not at all. Fails with `MigrationMismatch` if one that has run was changed since.
+/// runs whole or not at all, unless it runs outside a transaction. Fails with `MigrationMismatch`
+/// if one that has run was changed since.
 pub fn migrate(migrations: Vec<Migration>) -> u64 needs { sql.Db } fails { sql.Error } {
-    sql.migrate([
-        sql.Migration { version: m.version, name: m.name.clone(), up: m.up.clone() }
+    let count: u64 = 0
+    let ready: Vec<sql.Migration> = []
+
+    for m in migrations {
+        // Blood runs every migration in a transaction, so this one waits until those before it are
+        // done, and Blood only sees that it has run.
+        if m.outside_transaction && !applied()?.contains(m.version) {
+            count += sql.migrate(ready)?
+            run_alone(m)?
+            count += 1
+        }
+
+        ready.push(sql.Migration { version: m.version, name: m.name.clone(), up: m.up.clone() })
+    }
+
+    count + sql.migrate(ready)?
+}
+
+priv fn run_alone(m: Migration) needs { sql.Db } fails { sql.Error } {
+    make_history()?
+
+    let is_late = applied()?.any({ v => v > m.version })
+    if is_late || m.version <= 0 || m.up.trim() == "" { fail sql.Error.Usage }
+
+    // PostgreSQL refuses several statements here, before it runs any of them.
+    let _ = sql.exec(m.up, [])?
+    write_down([m.clone()])?
+}
+
+/// Makes the table where Blood keeps the migrations that have run, if it isn't there. It has to be
+/// the same as the one that `sql.migrate` makes.
+priv fn make_history() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"CREATE TABLE IF NOT EXISTS schema_migrations (version BIGINT PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL)"
+        .exec()?
+}
+
+/// Says that `migrations` have run, all of them or none.
+priv fn write_down(migrations: Vec<Migration>) needs { sql.Db } fails { sql.Error } {
+    let rows = [
+        sql"(${m.version}, ${m.name}, ${sql.Migration.checksum(m.up)})"
         for m in migrations
-    ])?
+    ]
+
+    let _ = sql"INSERT INTO schema_migrations (version, name, checksum) VALUES ${sql.join_queries(rows, ", ")}"
+        .exec()?
+}
+
+/// Says that `migrations` up to `version` have run, without running them, and answers for how many
+/// it wasn't known yet. For a database that already has what they would change. Fails with `Usage`
+/// if there's no such version, and with `MigrationMismatch` if one that has run was changed since.
+pub fn mark_as_run(migrations: Vec<Migration>, version: i64) -> u64
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    if !migrations.any({ m => m.version == version }) { fail sql.Error.Usage }
+    make_history()?
+
+    let ran = sql"SELECT version, checksum FROM schema_migrations".query_as<Ran>()?
+    let new: Vec<Migration> = []
+    for m in migrations {
+        if m.version > version { continue }
+
+        let .Some(r) = ran.find({ r => r.version == m.version }) else {
+            new.push(m.clone())
+            continue
+        }
+
+        if r.checksum != sql.Migration.checksum(m.up) {
+            fail sql.Error.MigrationMismatch { version: m.version }
+        }
+    }
+
+    if !new.is_empty() { write_down(new)? }
+    new.len()
 }
 
 /// The versions that have run, oldest first.
@@ -31,7 +106,7 @@ priv fn has_migrated() -> bool needs { sql.Db } fails { sql.Error } {
 }
 
 /// Undoes the newest migration that has run, whole or not at all, and answers its name, or `.None`
-/// when none has.
+/// when none has. One that runs outside a transaction is undone outside of one too.
 pub fn revert(migrations: Vec<Migration>) -> Option<str> needs { sql.Db } fails { sql.Error } {
     let versions = applied()?
     if versions.is_empty() { return .None }
@@ -39,6 +114,13 @@ pub fn revert(migrations: Vec<Migration>) -> Option<str> needs { sql.Db } fails 
     let last = versions[versions.len() - 1]
     let .Some(newest) = migrations.find({ m => m.version == last }) else {
         fail sql.Error.MigrationMismatch { version: last }
+    }
+
+    if newest.outside_transaction {
+        if newest.down.trim() != "" { let _ = sql.exec(newest.down, [])? }
+        let _ = sql"DELETE FROM schema_migrations WHERE version = $last".exec()?
+
+        return .Some(newest.name.clone())
     }
 
     // PostgreSQL runs a script of several statements as one transaction, and finds their ends
@@ -58,6 +140,12 @@ pub fn Migration.file_name(m: Migration) -> str {
 /// The text of that file: a function in the namespace `space`, named like the migration, that
 /// answers a `type_name`, which has the fields of a [[Migration]].
 pub fn Migration.source(m: Migration, space: str, type_name: str) -> str {
+    let outside: str = if m.outside_transaction {
+        "\n        outside_transaction: true"
+    } else {
+        ""
+    }
+
     let text = """
         namespace $space
 
@@ -70,7 +158,7 @@ pub fn Migration.source(m: Migration, space: str, type_name: str) -> str {
                     \"""
                 down: \"""
         ${in_a_literal(m.down)}
-                    \"""
+                    \"""$outside
             }
         }
         """

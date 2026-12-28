@@ -434,12 +434,13 @@ if !found.is_empty() {
 }
 ```
 
-`migrations` is a `Vec<aorta.orm.Migration>`: one function in each file, listed by hand. `aorta.orm.migrate` runs those that haven't run, `applied` lists the ones that have, and `revert` undoes the newest.
+`migrations` is a `Vec<aorta.orm.Migration>`: one function in each file, listed by hand. `aorta.orm.migrate` runs those that haven't run, `applied` lists the ones that have, and `revert` undoes the newest. If a database already has what the first migrations would change, `mark_as_run(migrations, 4)` says that those up to version 4 have run.
 
 - **Every migration has to have run** before anything can be compared, and the database user needs the right to create a schema.
 - **Renames are never guessed.** Mark the new name with `was: "old_name"`, or the old column is dropped and its values with it. `found.warnings` says what a migration could lose or fail on, also because something that no entity describes still uses an enum type that has to go.
 - **`found.left_alone`** lists what no entity describes, such as views, triggers, check rules, special indexes, columns the database computes, and tables without an entity. Nothing drops those, except that PostgreSQL drops check rules and indexes along with a column they're about.
 - **A rule keeps its name** when its column is renamed. If a new column later takes the old name with a rule of the same kind, the names collide and the migration fails without changing anything. Rename the old rule by hand first.
+- **Making an index without blocking writes** needs a migration of its own with `outside_transaction: true` and one statement, such as `CREATE INDEX CONCURRENTLY IF NOT EXISTS ..`. If it fails, PostgreSQL can leave a broken index behind, which has to be dropped before the next try.
 - **Undoing** brings a dropped column back without its values. If the table has rows, the column then allows `NULL`.
 
 Compare in a test too, so that nobody forgets a migration. [blood-server](https://github.com/NarHakobyan/blood-server) does, and has the command-line program.
@@ -471,6 +472,8 @@ Compare in a test too, so that nobody forgets a migration. [blood-server](https:
 | `TypeOrmModule.forRoot` | `provide { sql.pg.Pooled(pool) }` |
 | `@InjectRepository` | `needs { sql.Db }` |
 | `autoLoadEntities` | The list you give `compare` |
+| `transaction = false` in a migration | `outside_transaction: true` |
+| `migration:run --fake` | `mark_as_run` |
 
 There are no subscribers, cascades in the application, lazy relations, inheritance or `synchronize`. [Why entities don't track changes](docs/adr/0003-entities-dont-track-changes.md).
 

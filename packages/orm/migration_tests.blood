@@ -93,3 +93,142 @@ test "a migration that isn't in the list can't be undone" {
         }
     }
 }
+
+/// `notes()` with an index in between that is made without a lock, and a table at the end.
+priv fn notes_with_an_index() -> Vec<Migration> {
+    let out = notes()
+    out.push(Migration {
+        version: 3,
+        name: "index_notes",
+        up: "CREATE INDEX CONCURRENTLY IF NOT EXISTS notes_by_body ON notes (body)",
+        down: "DROP INDEX CONCURRENTLY IF EXISTS notes_by_body",
+        outside_transaction: true,
+    })
+    out.push(Migration {
+        version: 4,
+        name: "create_tags",
+        up: "CREATE TABLE tags (id bigint PRIMARY KEY)",
+        down: "DROP TABLE tags",
+    })
+
+    out
+}
+
+priv fn has_index() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT to_regclass('notes_by_body') IS NOT NULL".scalar<bool>()?
+}
+
+test "a migration can run outside a transaction, in its turn" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let all = notes_with_an_index()
+            assert migrate(all)? == 4
+            assert applied()? == [1, 2, 3, 4]
+            assert has_index()?
+            assert migrate(all)? == 0
+
+            // The last one is undone as always, and the one before outside a transaction.
+            assert revert(all)? == .Some("create_tags")
+            assert has_index()?
+            assert revert(all)? == .Some("index_notes")
+            assert !has_index()? && applied()? == [1, 2]
+
+            assert migrate(all)? == 2
+            assert has_index()?
+
+            // Blood sees when one of these was changed, too.
+            let changed = notes_with_an_index()
+            changed[2].up = "SELECT 1"
+            assert (try migrate(changed)) is .Err(.MigrationMismatch { version: 3 })
+        }
+    }
+}
+
+test "the first migration can run outside a transaction" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let first = Migration {
+                version: 1,
+                name: "create_notes",
+                up: "CREATE TABLE notes (id bigint PRIMARY KEY)",
+                down: "",
+                outside_transaction: true,
+            }
+
+            assert migrate([first.clone()])? == 1
+            assert applied()? == [1]
+            assert compare([], [first.clone()])?.left_alone.len() == 1
+
+            // Nothing says how to undo it, so it's only forgotten.
+            assert revert([first])? == .Some("create_notes")
+            assert applied()?.is_empty()
+        }
+    }
+}
+
+test "outside a transaction only one statement can run" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let all = notes_with_an_index()
+            all[2].up = "CREATE TABLE a (id bigint); CREATE TABLE b (id bigint)"
+
+            assert (try migrate(all)) is .Err(_)
+            assert applied()? == [1, 2]
+            assert sql"SELECT to_regclass('a') IS NULL AND to_regclass('b') IS NULL"
+                .scalar<bool>()?
+
+            all[2].up = " "
+            assert (try migrate(all)) is .Err(.Usage)
+
+            // One that comes late is refused, like any other.
+            let late = notes_with_an_index()
+            let last = late[3].clone()
+            assert migrate([late[0].clone(), late[1].clone(), last])? == 1
+            assert (try migrate(late)) is .Err(.Usage)
+            assert applied()? == [1, 2, 4]
+        }
+    }
+}
+
+test "migrations can be marked as run without running them" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let all = notes_with_an_index()
+
+            // Someone made the first two changes by hand.
+            sql.exec_script("CREATE TABLE notes (id bigint PRIMARY KEY, body text NOT NULL, mark text NOT NULL DEFAULT 'a;b')")?
+
+            assert (try mark_as_run(all, 9)) is .Err(.Usage)
+            assert mark_as_run(all, 2)? == 2
+            assert applied()? == [1, 2]
+            assert mark_as_run(all, 2)? == 0
+
+            assert migrate(all)? == 2
+            assert has_index()?
+
+            let changed = notes_with_an_index()
+            changed[0].up = "SELECT 1"
+            assert (try mark_as_run(changed, 4)) is .Err(.MigrationMismatch { version: 1 })
+        }
+    }
+}
+
+test "the file of a migration says if it runs outside a transaction" {
+    let all = notes_with_an_index()
+    assert !all[0].source("app", "Step").contains("outside_transaction")
+    assert all[2].source("app", "Step").contains(
+        "            \"\"\"\n        outside_transaction: true\n    }\n}\n",
+    )
+}
