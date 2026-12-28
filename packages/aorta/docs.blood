@@ -66,19 +66,18 @@ pub fn Docs.answers_as(move d: Docs, route: str, media: str) -> Docs {
     d
 }
 
-/// The whole document, for the root controller's `contract` and `access_rules`.
+/// The whole document, for the root controller's `contract` and `access_rules`. Fails like
+/// [[Guards.new]] when the two don't belong together.
 pub fn Docs.json(d: Docs, contract: http.ApiContract, access_rules: AccessRules) -> str
-    fails { Undocumented }
+    fails { Undocumented, GuardError }
 {
+    // From here on, every route has the rule at its own place.
+    let _ = Guards.new(contract, access_rules)?
+
     let paths: Vec<(str, std.json.Value)> = []
     for i in 0..contract.endpoints.len() {
         let endpoint = contract.endpoints[i]
-        let rule: Rule = match access_rules.routes.get_view(i) {
-            .Some(r) => r.rule.clone()
-            .None => .SignedIn
-        }
-
-        let operation = operation_of(d, endpoint, rule)?
+        let operation = operation_of(d, endpoint, access_rules.routes[i].rule)?
         let method = std.text.ascii_lower_str(http.method_name(endpoint.method))
 
         match paths.find_index({ p => p.0 == endpoint.path }) {

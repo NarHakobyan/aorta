@@ -62,7 +62,7 @@ priv fn docs() -> Docs {
         .answers_as("GET /v2/page", "text/html")
 }
 
-priv fn document() -> std.json.Value fails { Undocumented, std.json.Bad } {
+priv fn document() -> std.json.Value fails { Undocumented, GuardError, std.json.Bad } {
     std.json.Value.parse(docs().json(Library.Http.contract(), Library.access_rules())?)?
 }
 
@@ -153,12 +153,25 @@ test "each route says what it takes, what it answers and who may call it" {
         == r##"{"$ref":"#/components/schemas/Shelf"}"##
 }
 
-test "a type nobody described is an error, not a gap" {
-    let outcome = try Docs.new("Library", "v1")
-        .with<Paging>()
-        .json(Library.Http.contract(), Library.access_rules())
+/// Which route the document can't be made for, and why.
+priv fn missing(d: Docs, rules: AccessRules) -> str {
+    let _ = d.json(Library.Http.contract(), rules) catch {
+        Undocumented { route, type_name } => return "$route uses $type_name"
+        GuardError { route } => return "$route has no rule"
+    }
 
-    assert outcome is .Err(Undocumented { route: "GET /shelves", type_name: "Shelf" })
+    "nothing"
+}
+
+test "a type nobody described is an error, not a gap" {
+    let d = Docs.new("Library", "v1").with<Paging>()
+    assert missing(d, Library.access_rules()) == "GET /shelves uses Shelf"
+}
+
+test "a route without its access rule is an error, not a guess" {
+    assert missing(docs(), Library.access_rules()) == "nothing"
+    assert missing(docs(), aorta.internal.no_rules("Library")) == "GET /shelves has no rule"
+    assert missing(docs(), Club.access_rules()) == "GET /shelves has no rule"
 }
 
 test "the page only runs its own script" {
