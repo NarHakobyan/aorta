@@ -237,6 +237,8 @@ let posts = Post.query()
 
 `order_by(Post.r().user, User.c().email, .Asc)` sorts by a column of the row that a `One` leads to, and `order_sql(sql"lower(title) DESC NULLS LAST")` by anything else.
 
+`lock(.Update)` keeps others from changing the rows until the transaction ends, and `lock(.Update, .SkipLocked)` leaves out rows that someone else has locked. `.NoWait` fails with `sql.Error.Busy` instead. Outside a transaction a lock ends with its query, so it does nothing.
+
 A relation is `.None` until `with` loads it, which takes one more query however many rows there are. Those queries can see changes made in between, unless they run in a transaction that is isolated from them.
 
 `with_query` gives a relation a query of its own, which can filter, sort and load further relations:

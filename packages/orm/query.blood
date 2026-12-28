@@ -186,12 +186,34 @@ pub fn raw<E: Entity>(condition: sql.Query) -> Condition<E> {
     Condition { made: condition.clone() }
 }
 
+/// How to hold on to rows until the transaction ends. PostgreSQL never keeps anyone from reading.
+@derive(Copy, Eq, Show)
+pub enum Lock {
+    /// Nobody else can change, delete or lock them.
+    Update,
+    /// Nobody can change or delete them, but others can hold on to them in the same way.
+    Share,
+}
+
+/// What to do about rows that someone else has locked.
+@derive(Copy, Eq, Show)
+pub enum WhenLocked {
+    /// Wait until they're free.
+    Wait,
+    /// Leave them out, as a queue of jobs does.
+    SkipLocked,
+    /// Fail with `sql.Error.Busy`.
+    NoWait,
+}
+
 /// Which rows of `E` to find, and what to load with them.
 pub struct Query<E> {
     priv conditions: Vec<sql.Query>,
     priv orders: Vec<sql.Query>,
     priv take: Option<u64>,
     priv skip: u64,
+    /// The end of the statement that locks the rows, or empty.
+    priv locking: sql.Query,
     priv relations: Vec<Loading>,
 }
 
@@ -205,6 +227,7 @@ pub fn Query.new<E: Entity>() -> Query<E> {
         orders: [],
         take: .None,
         skip: 0,
+        locking: sql.frag(""),
         relations: [],
     }
 }
@@ -289,6 +312,24 @@ pub fn Query.page<E: Entity>(move q: Query<E>, take: u64, skip: u64) -> Query<E>
     q
 }
 
+/// Locks the rows it answers, but not those of relations. Without a transaction this does nothing,
+/// because the lock ends with the query.
+pub fn Query.lock<E: Entity>(
+    move q: Query<E>,
+    lock: Lock,
+    when_locked: WhenLocked = .Wait,
+) -> Query<E> {
+    let how = match lock { .Update => sql"FOR UPDATE", .Share => sql"FOR SHARE" }
+    let others = match when_locked {
+        .Wait => sql.frag("")
+        .SkipLocked => sql"SKIP LOCKED"
+        .NoWait => sql"NOWAIT"
+    }
+
+    q.locking = sql"$how OF ${sql.ident(E.table_name())} $others"
+    q
+}
+
 pub fn Query.all<E: Entity + sql.Row>(q: Query<E>) -> Vec<E> needs { sql.Db } fails { sql.Error } {
     let window = match q.take {
         .Some(take) => sql"LIMIT $take OFFSET ${q.skip}"
@@ -324,7 +365,7 @@ priv fn found_by<E: Entity + sql.Row>(q: Query<E>, window: sql.Query) -> Vec<E>
     fails { sql.Error }
 {
     let rows =
-        sql"${select_from<E>()} ${sql.where_all(q.conditions)} ${sql.order_by(q.orders)} $window"
+        sql"${select_from<E>()} ${sql.where_all(q.conditions)} ${sql.order_by(q.orders)} $window ${q.locking}"
             .query_as<E>()?
 
     load(mut rows, q.relations, [])?

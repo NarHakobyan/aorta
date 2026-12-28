@@ -400,6 +400,49 @@ test "rows can be chosen by the rows they are related to" {
     }
 }
 
+/// The slugs of all posts, locked for an update, from outside of any transaction.
+priv fn lockable(when_locked: WhenLocked) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    slugs(Post.query().order(Post.c().views, .Asc).lock(.Update, when_locked).all()?)
+}
+
+test "a transaction can hold on to rows" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script(ROWS)?
+
+            let free: Vec<str> = []
+            let refused: Option<sql.Error> = .None
+
+            sql.tx_write({ mut tx =>
+                provide { sql.InTx(tx.id()) } {
+                    let held = Post.query()
+                        .filter(Post.c().slug.eq("third"))
+                        .with(Post.r().author)
+                        .lock(.Update)
+                        .all()?
+                    assert slugs(held) == ["third"]
+                }
+
+                // These run on another connection.
+                free = lockable(.SkipLocked)?
+                refused = (try lockable(.NoWait)).err()
+
+                provide { sql.InTx(tx.id()) } {
+                    assert Post.query().lock(.Share).first()? is .Some(_)
+                }
+            })?
+
+            assert free == ["first", "second"]
+            assert refused == .Some(sql.Error.Busy)
+            assert lockable(.NoWait)?.len() == 3
+        }
+    }
+}
+
 test "queries see what their transaction did" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?
