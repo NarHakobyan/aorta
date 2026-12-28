@@ -1,0 +1,14 @@
+namespace aorta
+
+@derive(std.Json, Copy, Eq, Show)
+struct Bookmark { post: Id, before: Option<Id> }
+
+test "an id is text in JSON, and anything else is refused" {
+    let id = Id.parse("0198f0a2-7c1b-7d3e-8f00-000000000001") ?? fail std.NotFound {}
+    let text = "{\"post\":\"0198f0a2-7c1b-7d3e-8f00-000000000001\",\"before\":null}"
+    let bookmark = Bookmark { post: id, before: .None }
+    assert std.json.encode(bookmark) == text
+    assert std.json.decode<Bookmark>(text)? == bookmark
+    assert std.json.decode<Bookmark>("{\"post\":\"0198f0a2-7c1b-7d3e-8f00-000000000001\"}")? == bookmark
+    for wrong in ["{\"post\":\"1\"}", "{\"post\":1}", "{\"post\":null}", "{}"] { assert (try std.json.decode<Bookmark>(wrong)).is_err() }
+}

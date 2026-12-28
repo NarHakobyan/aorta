@@ -21,3 +21,11 @@ impl Input for Id {
     fn read(raw: Raw, mut errors: FieldErrors) -> Option<Id> { std.Uuid.read(raw, mut errors).map({ move uuid => Id { uuid } }) }
     fn write(value: Id) -> std.json.Value { .Str { value: value.text() } }
 }
+
+/// The same text as in a path, so that `@derive(std.Json)` can have an id among its fields.
+impl std.Json for Id {
+    fn to_json(value: Id, mut out: [u8], mut at: u64) { aorta.internal.to_json<Id>(value, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Id fails { std.json.Bad } { aorta.internal.from_json<Id>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Id fails { std.json.Bad } { aorta.internal.from_json<Id>(bytes, mut at, depth)? }
+    fn absent() -> Id fails { std.json.Bad } { aorta.internal.absent<Id>()? }
+}
