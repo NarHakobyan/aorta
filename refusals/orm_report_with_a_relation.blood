@@ -1,0 +1,9 @@
+// expect: no impl of `aorta.orm.Column` for `aorta.orm.One<program.Note>`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note { id: aorta.Id }
+
+@derive(aorta.orm.Report)
+struct Found { id: aorta.Id, note: aorta.orm.One<Note> }

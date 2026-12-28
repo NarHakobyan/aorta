@@ -80,3 +80,63 @@ test "a value the enum doesn't have is refused, not guessed" {
     assert (try Column.loaded<Role>(sql.text("admin"))) is .Err(_)
     assert (try Column.loaded<Role>(sql.null())) is .Err(_)
 }
+
+/// Kept as JSON.
+@derive(std.Json, Copy, Eq, Show)
+struct Options { dark: bool, size: u32 }
+
+impl Column for Options {
+    fn kind() -> Kind { Kind { sql_type: "jsonb" } }
+    fn stored(value: Options) -> sql.Val { sql.text(std.json.encode(value)) }
+
+    fn loaded(value: sql.Val) -> Options fails { sql.Error } {
+        let text: str = sql.FromVal.from_val(value)?
+        std.json.decode<Options>(text) catch { std.json.Bad { .. } => fail sql.Error.Decode }
+    }
+}
+
+/// Kept as an array. None of the words may have a comma, a brace or a quote.
+@derive(Eq, Show)
+struct Words { all: Vec<str> }
+
+impl Column for Words {
+    fn kind() -> Kind { Kind { sql_type: "text[]" } }
+    fn stored(value: Words) -> sql.Val { sql.text("{${std.text.join(value.all, ",")}}") }
+
+    fn loaded(value: sql.Val) -> Words fails { sql.Error } {
+        let text: str = sql.FromVal.from_val(value)?
+        let inside = text.replace("{", "").replace("}", "")
+        Words { all: if inside == "" { [] } else { inside.split(",") } }
+    }
+}
+
+@derive(Entity)
+@Entity(table: "profiles")
+struct Profile { id: aorta.Id, options: Options, words: Words, more: Option<Options> }
+
+test "a type of your own can be a column, such as JSON or an array" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let wanted: Vec<Table> = [Profile.table()]
+            let first = next([], wanted, "first")?
+            let _ = migrate([first.clone()])?
+            assert compare(wanted, [first])?.is_empty()
+
+            let row = Profile.New {
+                options: Options { dark: true, size: 12 },
+                words: Words { all: ["one", "two"] },
+            }
+            let made = Profile.insert(row)?
+            assert made.options == Options { dark: true, size: 12 }
+            assert made.words.all == ["one", "two"] && made.more is .None
+
+            let c = Profile.c()
+            let _ = Profile.change(made.id).set(c.words, Words { all: [] }).run()?
+            assert Profile.query().filter(raw(sql"options @> '{\"dark\": true}'")).count()? == 1
+            assert Profile.query().filter(c.words.eq(Words { all: [] })).count()? == 1
+        }
+    }
+}

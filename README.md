@@ -302,6 +302,18 @@ let cards = Post.query().order(Post.c().title, .Asc).excerpts(PostCard.c())?
 
 A field that `Post` doesn't have, or has with another type, doesn't compile. Handwritten SQL can answer excerpts too, with `.query_as<PostCard>()`.
 
+For anything else that handwritten SQL answers, derive `Report`. Its fields are named like the columns, and hold ids, times and enums as well:
+
+```blood
+@derive(aorta.orm.Report)
+pub struct Author {
+    pub user_id: aorta.Id,
+    pub posts: i64,
+}
+
+let authors = sql"SELECT user_id, count(*) AS posts FROM posts GROUP BY user_id".query_as<Author>()?
+```
+
 #### Many-to-many
 
 A join entity connects two others, and can have columns of its own. `through` leads over it to the other side:

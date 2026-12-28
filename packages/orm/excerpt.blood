@@ -1,4 +1,4 @@
-/// Structs with some of an entity's columns.
+/// Structs that hold less than an entity, or something else.
 namespace aorta.orm
 
 /// Says which entity an [[Excerpt]] is of. It holds nothing.
@@ -53,18 +53,13 @@ pub fn derive_excerpt(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.met
 
     let b = std.meta.builder(s)
     let me = std.meta.named_ty(mut b, s.target)
-    let target = s.target
-    let cell = std.meta.declared_use(s, "aorta.orm.internal.cell")?
     let of = std.meta.declared_use(s, "aorta.orm.internal.of")?
     let new_chosen = std.meta.declared_use(s, "aorta.orm.Chosen.new")?
     let chosen = generic_ty(mut b, std.meta.declared_use(s, "aorta.orm.Chosen")?, [entity, me])
     let column_for = std.meta.declared_use(s, "aorta.orm.internal.column_for")?
-    let first = std.meta.param(mut b, 0)
-    let second = std.meta.param(mut b, 1)
 
     let names: Vec<std.meta.Expr> = []
     let reads: Vec<std.meta.FieldInit> = []
-    let slot: u64 = 0
     for f in s.fields() {
         if f.name == marks[0].name {
             reads.push(std.meta.FieldInit {
@@ -80,29 +75,93 @@ pub fn derive_excerpt(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.met
         }
         if source.ty.id != f.ty.id { fail refused(f.name, "it has another type in $owner") }
 
+        reads.push(read_from(s, mut b, f, names.len())?)
         names.push(quote { $column_for::<$entity>($(f.name)) })
-        reads.push(std.meta.FieldInit {
-            name: f.name.clone(),
-            value: quote { $cell::<$(f.ty)>($first, $second, $slot)? },
-        })
-        slot += 1
     }
 
     if names.is_empty() { fail refused("", "name at least one field of $owner") }
 
+    let short = std.meta.def_info(s, s.target).name
+    let row = row_impl(s, mut b, names, reads)?
     std.meta.items(b, [
-        plain_fn(std.meta.def_info(s, target).name, "c", chosen, quote {
-            $new_chosen::<$entity, $me>()
-        }),
-        .Impl {
-            trait_def: std.meta.declared_use(s, "sql.Row")?,
-            self_type: me,
-            fns: [
-                body("columns", quote { [..$names] }),
-                body("from_indexed", quote { $target { ..$reads } }),
-            ],
-        },
+        plain_fn(short, "c", chosen, quote { $new_chosen::<$entity, $me>() }),
+        row,
     ])
+}
+
+/// What a row of handwritten SQL holds. `@derive(aorta.orm.Report)` implements `sql.Row` for a
+/// struct whose fields are named like the columns, and hold what a [[Column]] can, such as an
+/// `aorta.Id` or an enum:
+///
+///     @derive(aorta.orm.Report)
+///     pub struct Author { pub user_id: aorta.Id, pub posts: i64 }
+///
+/// Then `sql"SELECT user_id, count(*) AS posts FROM posts GROUP BY user_id".query_as<Author>()`
+/// answers authors.
+@deriver(
+    derive_report,
+    outputs: ["impl sql.Row for {T}"],
+    uses: [sql.Row, aorta.orm.internal.cell],
+)
+pub trait Report {}
+
+/// Deriver behind [[Report]].
+pub fn derive_report(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let fields = s.fields()
+    if fields.is_empty() {
+        fail refused("", "@derive(aorta.orm.Report) goes on a struct with fields")
+    }
+
+    let b = std.meta.builder(s)
+    let names: Vec<std.meta.Expr> = []
+    let reads: Vec<std.meta.FieldInit> = []
+    for f in fields {
+        reads.push(read_from(s, mut b, f, names.len())?)
+        names.push(std.meta.str_lit(mut b, f.name))
+    }
+
+    let row = row_impl(s, mut b, names, reads)?
+    std.meta.items(b, [row])
+}
+
+/// Reads `f` from the column in place `slot`.
+priv fn read_from(
+    s: std.meta.Schema,
+    mut b: std.meta.Builder,
+    f: std.meta.Field,
+    slot: u64,
+) -> std.meta.FieldInit
+    fails { std.meta.Refused }
+{
+    let cell = std.meta.declared_use(s, "aorta.orm.internal.cell")?
+    let record = std.meta.param(mut b, 0)
+    let map = std.meta.param(mut b, 1)
+
+    std.meta.FieldInit {
+        name: f.name.clone(),
+        value: quote { $cell::<$(f.ty)>($record, $map, $slot)? },
+    }
+}
+
+/// `impl sql.Row` for the struct that the deriver is for.
+priv fn row_impl(
+    s: std.meta.Schema,
+    mut b: std.meta.Builder,
+    names: Vec<std.meta.Expr>,
+    reads: Vec<std.meta.FieldInit>,
+) -> std.meta.Item
+    fails { std.meta.Refused }
+{
+    let target = s.target
+
+    .Impl {
+        trait_def: std.meta.declared_use(s, "sql.Row")?,
+        self_type: std.meta.named_ty(mut b, target),
+        fns: [
+            body("columns", quote { [..$names] }),
+            body("from_indexed", quote { $target { ..$reads } }),
+        ],
+    }
 }
 
 /// The entity that `f` names, if it's an [[Of]].

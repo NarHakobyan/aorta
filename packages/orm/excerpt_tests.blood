@@ -73,3 +73,34 @@ test "an excerpt has no place for relations" {
         }
     }
 }
+
+@derive(Copy, Report)
+struct Author {
+    user_id: aorta.Id,
+    role: Role,
+    posts: i64,
+    since: std.time.Timestamp,
+    best: Option<i64>,
+}
+
+test "a row of handwritten SQL can hold ids, enums and times next to anything else" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script(ROWS)?
+
+            let authors = sql"""
+                SELECT u.id AS user_id, count(p.id) AS posts, max(p.views) AS best, u.role, u.created_at AS since
+                FROM users u LEFT JOIN posts p ON p.user_id = u.id GROUP BY u.id ORDER BY u.id
+                """.query_as<Author>()?
+
+            assert [a.user_id for a in authors] == [id_of(1), id_of(2), id_of(3)]
+            assert [a.posts for a in authors] == [2, 1, 0]
+            assert [a.best for a in authors] == [.Some(9), .Some(7), .None]
+            assert authors[0].role == .Admin && authors[0].since.ns > 0
+        }
+    }
+}
