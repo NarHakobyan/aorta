@@ -319,6 +319,18 @@ let gone = Post.delete_where(Post.c().user_id.eq(user_id))?
 
 An insert answers the whole row, with the id made here and the times made by the database. `insert_all` adds many rows, all or none. A change writes only the columns it names, plus the `updated` one. `add(Post.c().views, 1)` adds to a number without losing what others add at the same time. Changing or deleting takes an id or a condition, and a condition that says nothing is refused.
 
+An upsert adds a row, or changes the one in its way:
+
+```blood
+let post = Post.upsert(Post.New { title: "Hello", user_id, subtitle: .Some("World") })
+    .on(Post.c().user_id)
+    .on(Post.c().title)
+    .overwrite(Post.c().subtitle)
+    .row()?
+```
+
+`on` names the columns of one `unique` rule or the key, and `overwrite` what to write to a row that's there already. Its other columns stay as they are. A column that's overwritten but left out of the new row gets its default.
+
 ### Migrations
 
 `aorta.orm.compare` finds out how a database differs from the entities, and writes the migration for it:
@@ -354,6 +366,7 @@ Compare in a test too, so that nobody forgets a migration. [blood-server](https:
 | `select` in the find options | `excerpts`, which answers a struct of its own |
 | `setLock` | `lock` |
 | `stream` | `batches` |
+| `repository.upsert(entity, ["slug"])` | `upsert(row).on(slug)`, with an `overwrite` for each column to write |
 | `increment`, `decrement` | `change(id).add(column, by)` |
 | `repository.save(entity)` | `insert`, or `change` with the columns to write |
 | `TypeOrmModule.forRoot` | `provide { sql.pg.Pooled(pool) }` |

@@ -630,6 +630,8 @@ priv fn write_items(
         "aorta.orm.internal.insert_all_as_is"
     })?
 
+    let upsert = std.meta.declared_use(s, "aorta.orm.internal.upsert")?
+    let upsert_ty = generic_ty(mut b, std.meta.declared_use(s, "aorta.orm.Upsert")?, [me])
     let find = std.meta.declared_use(s, "aorta.orm.internal.find")?
     let change = std.meta.declared_use(s, "aorta.orm.internal.change")?
     let change_where = std.meta.declared_use(s, "aorta.orm.internal.change_where")?
@@ -652,6 +654,9 @@ priv fn write_items(
         }),
         db_fn(short, "insert_all", "rows", drafts, rows, for_insert, quote {
             $insert_all::<$me, $draft>($first)?
+        }),
+        db_fn(short, "upsert", "row", draft, upsert_ty, [], quote {
+            $upsert::<$me, $draft>($first, $(plan.makes_key))
         }),
         db_fn(short, "find", "key", key, maybe_row, db, quote {
             $find::<$me, $key>($first)?

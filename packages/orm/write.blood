@@ -74,7 +74,11 @@ priv fn inserted<E: Entity + sql.Row>(columns: Vec<str>, rows: Vec<Vec<Option<sq
 {
     if rows.is_empty() { return [] }
 
-    let names = sql.join_queries([sql.ident(c) for c in columns], ", ")
+    sql"${insert_into<E>(columns, rows)} RETURNING ${columns_of<E>()}".returning_all<E>()?
+}
+
+priv fn insert_into<E: Entity>(columns: Vec<str>, rows: Vec<Vec<Option<sql.Val>>>) -> sql.Query {
+    let names = named_columns(columns)
 
     let lines: Vec<sql.Query> = []
     for row in rows {
@@ -86,12 +90,83 @@ priv fn inserted<E: Entity + sql.Row>(columns: Vec<str>, rows: Vec<Vec<Option<sq
         lines.push(sql"($values)")
     }
 
-    sql"INSERT INTO ${sql.ident(Entity.table_name<E>())} ($names) VALUES ${sql.join_queries(lines, ", ")} RETURNING ${columns_of<E>()}"
-        .returning_all<E>()?
+    sql"INSERT INTO ${sql.ident(Entity.table_name<E>())} ($names) VALUES ${sql.join_queries(lines, ", ")}"
+}
+
+priv fn named_columns(columns: Vec<str>) -> sql.Query {
+    sql.join_queries([sql.ident(c) for c in columns], ", ")
 }
 
 priv fn the_one<E>(move rows: Vec<E>) -> E fails { sql.Error } {
     rows.try_remove(0) ?? fail sql.Error.NotFound
+}
+
+/// A row to add, unless there's one already that it conflicts with. Then that one is changed.
+/// Nothing happens before [[Upsert.row]].
+pub struct Upsert<E> {
+    priv columns: Vec<str>,
+    priv values: Vec<Option<sql.Val>>,
+    priv makes_key: bool,
+    priv targets: Vec<str>,
+    priv overwritten: Vec<str>,
+}
+
+/// For derived code: `Post.upsert(row)`.
+pub fn aorta.orm.internal.upsert<E: Entity, N: Draft>(row: N, makes_key: bool) -> Upsert<E> {
+    upsert_of(N.columns(), N.values(row), makes_key)
+}
+
+priv fn upsert_of<E: Entity>(
+    move columns: Vec<str>,
+    move values: Vec<Option<sql.Val>>,
+    makes_key: bool,
+) -> Upsert<E> {
+    Upsert { columns, values, makes_key, targets: [], overwritten: [] }
+}
+
+/// Says that a row with the same value in `column` is in the way. Call it for each column of a rule
+/// over several. PostgreSQL refuses columns without such a `unique` rule.
+pub fn Upsert.on<E: Entity, T, F>(move u: Upsert<E>, column: Col<E, T, F>) -> Upsert<E> {
+    u.targets.push(column.name.clone())
+    u
+}
+
+/// Writes `column` to a row that's in the way. Its other columns stay as they are. Leaving the
+/// column out of the new row writes its default.
+pub fn Upsert.overwrite<E: Entity, T, F>(move u: Upsert<E>, column: Col<E, T, F>) -> Upsert<E> {
+    u.overwritten.push(column.name.clone())
+    u
+}
+
+/// Adds or changes the row, in one step, and answers it whole. Fails with `Usage` without any
+/// [[Upsert.on]] or any [[Upsert.overwrite]].
+pub fn Upsert.row<E: Entity + sql.Row>(u: Upsert<E>) -> E
+    needs { sql.Db, std.sys.Random, std.sys.Clock }
+    fails { sql.Error, std.os.Errno }
+{
+    if u.targets.is_empty() || u.overwritten.is_empty() { fail sql.Error.Usage }
+
+    let insert = if u.makes_key {
+        insert_into<E>(with_key<E>(u.columns.clone()), [with_new_id(u.values.clone())?])
+    } else {
+        insert_into<E>(u.columns, [u.values.clone()])
+    }
+
+    let sets = [sql"${sql.ident(c)} = excluded.${sql.ident(c)}" for c in u.overwritten]
+    sets.append_move(marks_of<E>(u.overwritten))
+
+    the_one(
+        sql"$insert ON CONFLICT (${named_columns(u.targets)}) DO UPDATE ${sql.set_all(sets)} RETURNING ${columns_of<E>()}"
+            .returning_all<E>()?,
+    )?
+}
+
+/// What every change of a row writes besides the columns `named`.
+priv fn marks_of<E: Entity>(named: Vec<str>) -> Vec<sql.Query> {
+    let out: Vec<sql.Query> = []
+    let updated = Entity.updated_name<E>()
+    if updated != "" && !named.contains(updated) { out.push(sql"${sql.ident(updated)} = now()") }
+    out
 }
 
 /// For derived code: `Post.find(id)`.
@@ -203,9 +278,7 @@ pub fn Change.row<E: Entity + sql.Row>(c: Change<E>) -> Option<E>
 
 priv fn changing<E: Entity>(c: Change<E>) -> sql.Query fails { sql.Error } {
     let sets = [sql"${sql.ident(c.names[i])} = ${c.values[i]}" for i in 0..c.names.len()]
-    let updated = Entity.updated_name<E>()
-    if updated != "" && !c.names.contains(updated) { sets.push(sql"${sql.ident(updated)} = now()") }
-
+    sets.append_move(marks_of<E>(c.names))
     if sets.is_empty() { fail sql.Error.Usage }
 
     sql"UPDATE ${sql.ident(Entity.table_name<E>())} ${sql.set_all(sets)} ${only_where(c.condition)?}"

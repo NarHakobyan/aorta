@@ -57,6 +57,7 @@ pub struct Entity.Attrs {
 /// - `Post.insert(Post.New { .. })` and `Post.insert_all(rows)` add rows and answer them whole. A
 ///   `Post.New` has no field for a key of type `aorta.Id`, which is made here, or for columns
 ///   marked `created` or `updated`. Leaving out a column with a `default` writes that.
+/// - `Post.upsert(Post.New { .. })` starts an [[Upsert]].
 /// - `Post.change(id)` and `Post.change_where(condition)` start a [[Change]].
 /// - `Post.delete(id)` answers whether there was such a row, and `Post.delete_where(condition)` how
 ///   many.
@@ -69,7 +70,7 @@ pub struct Entity.Attrs {
         "default", "impl sql.Row for {T}", "struct {T}.Columns", "struct {T}.Relations",
         "fn {T}.c", "fn {T}.r", "fn {T}.query",
         "struct {T}.New", "impl aorta.orm.Draft for {T}.New",
-        "fn {T}.find", "fn {T}.insert", "fn {T}.insert_all",
+        "fn {T}.find", "fn {T}.insert", "fn {T}.insert_all", "fn {T}.upsert",
         "fn {T}.change", "fn {T}.change_where", "fn {T}.delete", "fn {T}.delete_where",
     ],
     uses: [
@@ -88,10 +89,11 @@ pub struct Entity.Attrs {
         aorta.orm.internal.no_many, aorta.orm.internal.no_one,
         TableColumn, aorta.orm.internal.table,
         aorta.orm.internal.table_column, aorta.orm.internal.link,
-        Draft, Change, Condition, sql.Val, sql.Db, std.sys.Random, std.sys.Clock,
+        Draft, Change, Upsert, Condition, sql.Val, sql.Db, std.sys.Random, std.sys.Clock,
         aorta.orm.internal.given, aorta.orm.internal.given_or_default, aorta.orm.internal.no_option,
         aorta.orm.internal.insert, aorta.orm.internal.insert_all,
         aorta.orm.internal.insert_as_is, aorta.orm.internal.insert_all_as_is,
+        aorta.orm.internal.upsert,
         aorta.orm.internal.find, aorta.orm.internal.change, aorta.orm.internal.change_where,
         aorta.orm.internal.delete, aorta.orm.internal.delete_where,
     ],
