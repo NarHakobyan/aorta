@@ -78,6 +78,12 @@ priv fn inserted<E: Entity + sql.Row>(columns: Vec<str>, rows: Vec<Vec<Option<sq
 }
 
 priv fn insert_into<E: Entity>(columns: Vec<str>, rows: Vec<Vec<Option<sql.Val>>>) -> sql.Query {
+    // SQL has to name at least one column.
+    if columns.is_empty() {
+        let keys = Entity.key_names<E>()
+        return insert_into<E>(keys, [[.None for _ in keys] for _ in rows])
+    }
+
     let names = named_columns(columns)
 
     let lines: Vec<sql.Query> = []

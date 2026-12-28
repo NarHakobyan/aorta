@@ -8,6 +8,7 @@ priv struct ColumnFound {
     sql_type: str,
     nullable: bool,
     default_value: str,
+    identity: bool,
     special: bool,
     choices: str,
 }
@@ -77,6 +78,7 @@ priv fn tables_of(found: Catalog) -> Vec<Table> {
             choices: lines_of(c.choices),
             nullable: c.nullable,
             default: c.default_value.clone(),
+            identity: c.identity,
             special: c.special,
         })
     }
@@ -136,7 +138,13 @@ priv fn action_named(letter: str) -> str {
 }
 
 /// What `schema`, whose tables are in `found`, has besides `tables` that an entity can't describe.
-priv fn others_in(schema: str, found: Catalog, tables: Vec<str>) -> Vec<str>
+/// `counted` are the tables and columns that entities say the database counts.
+priv fn others_in(
+    schema: str,
+    found: Catalog,
+    tables: Vec<str>,
+    counted: Vec<(str, str)>,
+) -> Vec<str>
     needs { sql.Db }
     fails { sql.Error }
 {
@@ -155,7 +163,8 @@ priv fn others_in(schema: str, found: Catalog, tables: Vec<str>) -> Vec<str>
     }
 
     for c in found.columns {
-        if c.special && tables.contains(c.table_name) {
+        let described = counted.any({ x => x.0 == c.table_name && x.1 == c.name })
+        if c.special && !described && tables.contains(c.table_name) {
             out.push("${c.table_name}.${c.name}, which the database fills in itself")
         }
     }
@@ -174,7 +183,7 @@ priv fn others_in(schema: str, found: Catalog, tables: Vec<str>) -> Vec<str>
 priv fn columns_in(schema: str) -> Vec<ColumnFound> needs { sql.Db } fails { sql.Error } {
     sql"""
         SELECT c.relname AS table_name, a.attname AS name, format_type(a.atttypid, a.atttypmod) AS sql_type, NOT a.attnotnull AS nullable,
-            coalesce(pg_get_expr(d.adbin, d.adrelid), '') AS default_value, a.attgenerated <> '' OR a.attidentity <> '' AS special,
+            coalesce(pg_get_expr(d.adbin, d.adrelid), '') AS default_value, a.attidentity <> '' AS identity, a.attgenerated <> '' OR a.attidentity <> '' AS special,
             coalesce((SELECT string_agg(e.enumlabel, chr(10) ORDER BY e.enumsortorder) FROM pg_enum e WHERE e.enumtypid = a.atttypid), '') AS choices
         FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace

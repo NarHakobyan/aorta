@@ -150,3 +150,86 @@ test "a table can get and lose a key of several columns" {
         }
     }
 }
+
+@derive(Entity)
+@Entity(table: "invoices")
+struct Invoice {
+    @Entity(identity: true)
+    id: i64,
+    @Entity(default: "0")
+    total: i32,
+}
+
+@derive(Entity)
+@Entity(table: "orders")
+struct Order {
+    id: aorta.Id,
+    @Entity(identity: true, unique: true)
+    number: i32,
+}
+
+@derive(Entity)
+@Entity(table: "marks")
+struct Mark {
+    @Entity(identity: true)
+    id: i32,
+}
+
+test "the database can count a column" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let wanted: Vec<Table> = [Invoice.table(), Order.table(), Mark.table()]
+            let first = next([], wanted, "first")?
+            let _ = migrate([first.clone()])?
+
+            let found = compare(wanted, [first])?
+            assert found.is_empty() && found.left_alone.is_empty()
+
+            let first_invoice = Invoice.insert(Invoice.New { total: .Some(5) })?
+            assert first_invoice.id == 1
+            assert [i.id for i in Invoice.insert_all([
+                Invoice.New {},
+                Invoice.New { total: .Some(7) },
+            ])?] == [2, 3]
+
+            assert Invoice.find(3)?.map({ move i => i.total }) == .Some(7)
+            assert Invoice.change(2).set(Invoice.c().total, 1).run()? == 1
+            assert Invoice.delete(1)?
+
+            assert Order.insert(Order.New {})?.number == 1
+            assert Order.insert(Order.New {})?.number == 2
+
+            // SQL has no short way to add several rows that say nothing.
+            assert [m.id for m in Mark.insert_all([Mark.New {}, Mark.New {}])?] == [1, 2]
+        }
+    }
+}
+
+test "a column that gets counted goes on from its highest number" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let counted: Vec<Table> = [Invoice.table()]
+            let plain = counted.clone()
+            plain[0].columns[0].identity = false
+            plain[0].columns[0].default = "0"
+
+            let all: Vec<Migration> = [next([], plain, "first")?]
+            let _ = migrate(all)?
+            let _ = sql"INSERT INTO invoices (id) VALUES (3), (41)".exec()?
+
+            all.push(next(all, counted, "second")?)
+            assert migrate(all)? == 1
+            assert compare(counted, all)?.is_empty()
+            assert Invoice.insert(Invoice.New {})?.id == 42
+
+            assert revert(all)? is .Some(_)
+            assert compare(plain, [all[0].clone()])?.is_empty()
+        }
+    }
+}

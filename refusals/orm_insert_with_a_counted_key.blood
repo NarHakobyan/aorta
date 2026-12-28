@@ -1,0 +1,12 @@
+// expect: extra_struct_field: id
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note {
+    @aorta.orm.Entity(identity: true)
+    id: i64,
+    title: str,
+}
+
+fn note() -> Note.New { Note.New { id: 1, title: "One" } }

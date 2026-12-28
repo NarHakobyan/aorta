@@ -130,6 +130,22 @@ priv fn steps() -> Vec<Step> {
             },
         }
         Step {
+            what: "a new column that the database counts",
+            change: { mut all =>
+                all[2].columns.push(TableColumn {
+                    name: "number",
+                    sql_type: "bigint",
+                    identity: true,
+                })
+            },
+        }
+        Step {
+            what: "a column that the database counts from now on",
+            change: { mut all => edit_column(mut all, "posts", "views", { mut c =>
+                c.identity = true
+            }) },
+        }
+        Step {
             what: "a dropped column",
             loses: true,
             change: { mut all => {

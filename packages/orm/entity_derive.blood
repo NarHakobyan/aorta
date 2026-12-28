@@ -23,6 +23,7 @@ priv struct PlannedColumn {
     was: str,
     sql_type: str,
     default: str,
+    identity: bool,
 }
 
 /// Who decides what a column has in a new row.
@@ -396,6 +397,15 @@ priv fn given_by(s: std.meta.Schema, f: std.meta.Field, keys: Vec<str>) -> Given
         return .Never
     }
 
+    if std.meta.attr_bool(f.attrs, "identity")? {
+        if has_default { fail refused(f.name, "the database counts an `identity` column itself") }
+        if !is_integer(s, f.ty) {
+            fail refused(f.name, "an `identity` column is an `i32` or an `i64`")
+        }
+
+        return .Never
+    }
+
     if std.meta.attr_bool(f.attrs, "deleted")? {
         let is_time = std.meta.instance_item(s, f.ty, "std.Option") is .Some(inner)
             && is_a(s, inner, "std.time.Timestamp")
@@ -546,6 +556,7 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
             was: std.meta.attr_str(f.attrs, "was", "")?,
             sql_type: std.meta.attr_str(f.attrs, "sql_type", "")?,
             default,
+            identity: std.meta.attr_bool(f.attrs, "identity")?,
         })
     }
 
@@ -886,6 +897,7 @@ priv fn table_expr(s: std.meta.Schema, mut b: std.meta.Builder, plan: Plan) -> s
                 choices: [],
                 nullable: false,
                 default: $(c.default),
+                identity: $(c.identity),
                 special: false,
             })
         })

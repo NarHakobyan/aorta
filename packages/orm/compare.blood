@@ -76,7 +76,20 @@ pub fn compare(entities: Vec<Table>, migrations: Vec<Migration>) -> Comparison
         }
     }
 
-    left_alone.append_move(move others_in(schema, found, [t.name.clone() for t in ours])?)
+    let counted: Vec<(str, str)> = []
+    for t in mut ours {
+        let .Some(e) = named(entities, renames.table_now(t.name)) else { continue }
+
+        for c in mut t.columns {
+            // One that an entity doesn't call `identity` is its own affair.
+            let said = e.column(renames.column_now(e.name, c.name)) is .Some(x) && x.identity
+            if c.identity && said { counted.push((t.name.clone(), c.name.clone())) }
+            c.identity = c.identity && said
+        }
+    }
+
+    let described = [t.name.clone() for t in ours]
+    left_alone.append_move(move others_in(schema, found, described, counted)?)
 
     for t in mut ours {
         let .Some(e) = named(entities, renames.table_now(t.name)) else { continue }
@@ -654,13 +667,37 @@ priv fn alter_column(
         })
     }
 
+    if c.identity && !wanted.identity {
+        w.alter(table, "ALTER COLUMN $column DROP IDENTITY")
+        if wanted.default != "" {
+            w.alter(table, "ALTER COLUMN $column SET DEFAULT ${wanted.default}")
+        }
+    }
+
     if c.nullable && !wanted.nullable {
         w.alter(table, "ALTER COLUMN $column SET NOT NULL")
         w.warnings.push("This fails if ${table}.${c.name} is NULL in any row.")
     }
 
     if !c.nullable && wanted.nullable { w.alter(table, "ALTER COLUMN $column DROP NOT NULL") }
+
+    if !c.identity && wanted.identity {
+        if c.default != "" { w.alter(table, "ALTER COLUMN $column DROP DEFAULT") }
+        w.alter(table, "ALTER COLUMN $column ADD GENERATED ALWAYS AS IDENTITY")
+        w.statements.push(count_on(table, c.name))
+    }
 }
+
+/// Makes the database count on from the highest number that's there.
+priv fn count_on(table: str, column: str) -> str {
+    let sequence =
+        "pg_get_serial_sequence(${quoted_text(quoted_name(table))}, ${quoted_text(column)})"
+    let name = quoted_name(column)
+    let highest = "(SELECT max($name) FROM ${quoted_name(table)} WHERE $name > 0)"
+    "DO $$$$ BEGIN PERFORM setval($sequence, $highest); END $$$$"
+}
+
+priv fn quoted_text(text: str) -> str { "'${text.replace("'", "''")}'" }
 
 priv fn required_if_empty(table: str, column: str) -> str {
     let name = quoted_name(table)
@@ -669,7 +706,13 @@ priv fn required_if_empty(table: str, column: str) -> str {
 
 priv fn definition(c: TableColumn) -> str {
     let required: str = if c.nullable { "" } else { " NOT NULL" }
-    let default: str = if c.default == "" { "" } else { " DEFAULT ${c.default}" }
+    let default: str = if c.identity {
+        " GENERATED ALWAYS AS IDENTITY"
+    } else if c.default == "" {
+        ""
+    } else {
+        " DEFAULT ${c.default}"
+    }
     "${quoted_name(c.name)} ${c.sql_type}$required$default"
 }
 

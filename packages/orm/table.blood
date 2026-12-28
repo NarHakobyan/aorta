@@ -28,7 +28,9 @@ pub struct TableColumn {
     pub nullable: bool = false,
     /// As SQL, or empty.
     pub default: str = "",
-    /// Whether the database computes or counts it, which no entity describes.
+    /// Whether the database counts it.
+    pub identity: bool = false,
+    /// Whether the database computes or counts it, so that nothing else is its default.
     pub special: bool = false,
 }
 

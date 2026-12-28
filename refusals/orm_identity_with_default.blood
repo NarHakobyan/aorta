@@ -1,0 +1,11 @@
+// expect: the database counts an `identity` column itself
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note {
+    id: aorta.Id,
+    title: str,
+    @aorta.orm.Entity(identity: true, default: "5")
+    number: i64,
+}

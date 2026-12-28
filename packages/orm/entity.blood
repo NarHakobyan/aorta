@@ -31,6 +31,8 @@ pub struct Entity.Attrs {
     pub created: bool = false,
     /// The database writes the time when the row was made, and every update writes it again.
     pub updated: bool = false,
+    /// On an `i32` or an `i64`: the database counts it, from 1 on. An insert can't choose it.
+    pub identity: bool = false,
     /// On an `Option<std.time.Timestamp>`: when the row was soft-deleted. Queries leave out rows
     /// that have it, and `unique` rules don't count them.
     pub deleted: bool = false,
@@ -62,8 +64,8 @@ pub struct Entity.Attrs {
 /// - `Post.find(id)` answers one row.
 /// - `Post.insert(Post.New { .. })` and `Post.insert_all(rows)` add rows and answer them whole. A
 ///   `Post.New` has no field for a key of type `aorta.Id`, which is made here, or for columns
-///   marked `created`, `updated`, `version` or `deleted`. Leaving out a column with a `default`
-///   writes that.
+///   marked `created`, `updated`, `version`, `deleted` or `identity`. Leaving out a column with
+///   a `default` writes that.
 /// - `Post.upsert(Post.New { .. })` starts an [[Upsert]].
 /// - `Post.change(id)` and `Post.change_where(condition)` start a [[Change]].
 /// - `Post.delete(id)` answers whether there was such a row, and `Post.delete_where(condition)` how

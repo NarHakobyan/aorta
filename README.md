@@ -221,7 +221,9 @@ pub struct Post {
 
 A field is a column, and an `Option` allows `NULL`. A `One` or a `Many` is a relation: `here` names the field of this struct that holds the other row's id, and `there` the field of the other struct that holds this one's.
 
-The primary key is the field `id`, or the one marked `pk: true`. Several marked fields are the key together. `find`, `change` and `delete` then take a `PostTag.Key { post_id, tag_id }`, which suits a join entity. Such an entity can lead to others with `here`, but no relation can lead to it by its key.
+The primary key is the field `id`, or the one marked `pk: true`. An `aorta.Id` is made when the row is inserted, and with `identity: true` the database counts an `i32` or an `i64`. Any other key is part of what you insert.
+
+Several marked fields are the key together. `find`, `change` and `delete` then take a `PostTag.Key { post_id, tag_id }`, which suits a join entity. Such an entity can lead to others with `here`, but no relation can lead to it by its key.
 
 `aorta.orm.Entity.Attrs` lists everything else an entity can say, such as `index`, `sql_type` and `column`.
 
@@ -394,7 +396,7 @@ if !found.is_empty() {
 
 - **Every migration has to have run** before anything can be compared, and the database user needs the right to create a schema.
 - **Renames are never guessed.** Mark the new name with `was: "old_name"`, or the old column is dropped and its values with it. `found.warnings` says what a migration could lose or fail on, also because something that no entity describes still uses an enum type that has to go.
-- **`found.left_alone`** lists what no entity describes, such as views, triggers, check rules, special indexes, columns the database fills in itself, and tables without an entity. Nothing drops those, except that PostgreSQL drops check rules and indexes along with a column they're about.
+- **`found.left_alone`** lists what no entity describes, such as views, triggers, check rules, special indexes, columns the database computes, and tables without an entity. Nothing drops those, except that PostgreSQL drops check rules and indexes along with a column they're about.
 - **A rule keeps its name** when its column is renamed. If a new column later takes the old name with a rule of the same kind, the names collide and the migration fails without changing anything. Rename the old rule by hand first.
 - **Undoing** brings a dropped column back without its values. If the table has rows, the column then allows `NULL`.
 
@@ -405,6 +407,8 @@ Compare in a test too, so that nobody forgets a migration. [blood-server](https:
 | TypeORM | Here |
 |---|---|
 | `@ManyToOne` and `@JoinColumn`, or the `@OneToOne` that has it | A `One` with `here` |
+| `@PrimaryGeneratedColumn("uuid")` | `id: aorta.Id` |
+| `@PrimaryGeneratedColumn()` | `identity: true` on an `i32` or an `i64` |
 | Several `@PrimaryColumn`s | `pk: true` on each of the fields |
 | `@OneToMany`, or the other `@OneToOne` | A `Many` or a `One` with `there` |
 | `@ManyToMany` and `@JoinTable` | A join entity, and a `Many` with `through` |
