@@ -18,6 +18,10 @@ pub struct Entity.Attrs {
     /// The column's type in SQL, such as `"varchar(80)"`, if not the usual one for the field's
     /// type.
     pub sql_type: str = "",
+    /// On a field that holds a plain struct: its fields are columns of this table, named like
+    /// `address_city`. `column` changes the first part. The struct's own fields can say `column`,
+    /// `was`, `sql_type`, `default`, `unique` and `index`.
+    pub embedded: bool = false,
     /// Marks the primary key, if it isn't the field `id`. If several fields are marked, they are the
     /// key together, and `find`, `change` and `delete` take a `PostTag.Key { .. }`.
     pub pk: bool = false,

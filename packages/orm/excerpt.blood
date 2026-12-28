@@ -72,7 +72,10 @@ pub fn derive_excerpt(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.met
             continue
         }
 
-        let source = named_field(s, theirs, owner, f.name, f.name)?
+        let source = match inside_of(s, theirs, f.name) {
+            .Some(x) => x
+            .None => named_field(s, theirs, owner, f.name, f.name)?
+        }
         if source.ty.id != f.ty.id { fail refused(f.name, "it has another type in $owner") }
 
         names.push(quote { $column_for::<$entity>($(f.name)) })
@@ -103,4 +106,25 @@ pub fn derive_excerpt(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.met
 /// The entity that `f` names, if it's an [[Of]].
 priv fn entity_of(s: std.meta.Schema, f: std.meta.Field) -> Option<std.meta.Ty> {
     std.meta.instance_item(s, f.ty, "aorta.orm.Of")
+}
+
+/// The field of an embedded struct that `name` means, such as `address_city`. This deriver can't
+/// see which structs are embedded, but the name says it, unless the entity has such a field itself.
+priv fn inside_of(
+    s: std.meta.Schema,
+    fields: Vec<std.meta.Field>,
+    name: str,
+) -> Option<std.meta.Field> {
+    if fields.any({ f => f.name == name }) { return .None }
+
+    for f in fields {
+        if !name.starts_with("${f.name}_") { continue }
+        let .Named { def, .. } = s.types[f.ty.id] else { continue }
+
+        for x in fields_of(s, def) {
+            if name == "${f.name}_${x.name}" { return .Some(x.clone()) }
+        }
+    }
+
+    .None
 }

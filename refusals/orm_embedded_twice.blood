@@ -1,0 +1,13 @@
+// expect: another field already has the column `address_city`
+namespace program
+
+struct Address { city: str }
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "shops")
+struct Shop {
+    id: aorta.Id,
+    address_city: str,
+    @aorta.orm.Entity(embedded: true)
+    address: Address,
+}

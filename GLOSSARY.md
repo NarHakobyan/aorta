@@ -76,6 +76,10 @@ _Avoid_: Association, reference
 Some of an entity's columns, as a struct of their own.
 _Avoid_: Projection, partial entity, view
 
+**Embedded Struct**:
+Fields that belong together, kept as columns of the entity that contains them.
+_Avoid_: Value object, component, mixin
+
 **Join Entity**:
 An entity whose rows link the rows of two others, so that each side can have several of the other.
 _Avoid_: Pivot, junction table, join table

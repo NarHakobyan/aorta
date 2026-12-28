@@ -1,0 +1,15 @@
+// expect: `pk` can't go on `city`, inside an embedded struct
+namespace program
+
+struct Address {
+    @aorta.orm.Entity(pk: true)
+    city: str,
+}
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "shops")
+struct Shop {
+    id: aorta.Id,
+    @aorta.orm.Entity(embedded: true)
+    address: Address,
+}

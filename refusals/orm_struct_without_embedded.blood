@@ -1,0 +1,11 @@
+// expect: no impl of `aorta.orm.Column` for `program.Address`
+namespace program
+
+struct Address { city: str }
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "shops")
+struct Shop {
+    id: aorta.Id,
+    address: Address,
+}

@@ -225,6 +225,21 @@ The primary key is the field `id`, or the one marked `pk: true`. An `aorta.Id` i
 
 Several marked fields are the key together. `find`, `change` and `delete` then take a `PostTag.Key { post_id, tag_id }`, which suits a join entity. Such an entity can lead to others with `here`, but no relation can lead to it by its key.
 
+Fields that belong together, or that several entities share, can be a struct of their own:
+
+```blood
+pub struct Address {
+    pub city: str,
+    pub postcode: Option<str>,
+}
+
+// In User:
+@aorta.orm.Entity(embedded: true)
+pub address: Address,
+```
+
+The table has the columns `address_city` and `address_postcode`. Conditions and changes name them the same way: `User.c().address_city`. An embedded struct can't be an `Option`, because the table couldn't tell a missing address from an empty one.
+
 `aorta.orm.Entity.Attrs` lists everything else an entity can say, such as `index`, `sql_type` and `column`.
 
 ### Queries
@@ -407,6 +422,7 @@ Compare in a test too, so that nobody forgets a migration. [blood-server](https:
 | TypeORM | Here |
 |---|---|
 | `@ManyToOne` and `@JoinColumn`, or the `@OneToOne` that has it | A `One` with `here` |
+| `@Column(() => Address)` | `embedded: true` |
 | `@PrimaryGeneratedColumn("uuid")` | `id: aorta.Id` |
 | `@PrimaryGeneratedColumn()` | `identity: true` on an `i32` or an `i64` |
 | Several `@PrimaryColumn`s | `pk: true` on each of the fields |

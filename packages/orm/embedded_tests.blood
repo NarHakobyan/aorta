@@ -1,0 +1,111 @@
+namespace aorta.orm
+
+/// Not an entity: two of them are part of a `Shop`.
+@derive(Eq, Show)
+struct Address {
+    city: str,
+    @Entity(column: "zip", sql_type: "varchar(10)")
+    postcode: Option<str>,
+    @Entity(default: "0")
+    floor: i32,
+}
+
+struct Contacts {
+    @Entity(unique: true)
+    email: str,
+    @Entity(index: true)
+    phone: Option<str>,
+}
+
+@derive(Entity)
+@Entity(table: "shops", unique_together: "name, address_city")
+struct Shop {
+    id: aorta.Id,
+    name: str,
+    @Entity(embedded: true)
+    address: Address,
+    @Entity(embedded: true, column: "bill")
+    billing: Address,
+    @Entity(embedded: true)
+    contacts: Contacts,
+    open: bool,
+}
+
+@derive(Excerpt)
+struct ShopPlace { of: Of<Shop>, name: str, address_city: str, billing_postcode: Option<str> }
+
+priv fn address(city: str, postcode: Option<str>) -> Address {
+    Address { city: city.clone(), postcode: postcode.clone(), floor: 2 }
+}
+
+priv fn shop(name: str, city: str) -> Shop.New {
+    Shop.New {
+        name: name.clone(),
+        address: address(city, .None),
+        billing: address("Yerevan", .Some("0010")),
+        contacts: Contacts { email: "${name}@example.com", phone: .None },
+        open: true,
+    }
+}
+
+test "the fields of an embedded struct are columns" {
+    let t = Shop.table()
+    assert [c.name.clone() for c in t.columns] == [
+        "id", "name",
+        "address_city", "address_zip", "address_floor",
+        "bill_city", "bill_zip", "bill_floor",
+        "contacts_email", "contacts_phone",
+        "open",
+    ]
+
+    assert t.columns[3].sql_type == "varchar(10)" && t.columns[3].nullable
+    assert t.columns[7].default == "0"
+    assert [r.columns.clone() for r in t.uniques] == [["name", "address_city"], ["contacts_email"]]
+    assert [r.columns.clone() for r in t.indexes] == [["contacts_phone"]]
+}
+
+test "an embedded struct is written and read with its entity" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let wanted: Vec<Table> = [Shop.table()]
+            let first = next([], wanted, "first")?
+            let _ = migrate([first.clone()])?
+            assert compare(wanted, [first])?.is_empty()
+
+            let made = Shop.insert(shop("books", "Gyumri"))?
+            assert made.address == address("Gyumri", .None)
+            assert made.billing == address("Yerevan", .Some("0010"))
+            assert made.contacts.email == "books@example.com" && made.open
+
+            let _ = Shop.insert(shop("bread", "Dilijan"))?
+
+            let c = Shop.c()
+            assert [
+                s.name.clone()
+                for s in Shop.query().filter(c.address_city.eq("Gyumri")).all()?
+            ] == ["books"]
+
+            assert [
+                s.name.clone()
+                for s in Shop.query().order(c.address_city, .Asc).all()?
+            ] == ["bread", "books"]
+
+            let .Some(moved) = Shop.change(made.id)
+                .set(c.address_city, "Vanadzor")
+                .set(c.billing_postcode, .None)
+                .add(c.address_floor, 1)
+                .row()?
+            else { fail std.NotFound {} }
+
+            assert moved.address.city == "Vanadzor" && moved.address.floor == 3
+            assert moved.billing.postcode is .None && moved.billing.city == "Yerevan"
+
+            let places = Shop.query().order(c.name, .Asc).excerpts(ShopPlace.c())?
+            assert [p.address_city.clone() for p in places] == ["Vanadzor", "Dilijan"]
+            assert places[1].billing_postcode == .Some("0010")
+        }
+    }
+}

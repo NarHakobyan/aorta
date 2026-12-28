@@ -1,0 +1,12 @@
+// expect: an embedded struct can't have relations, such as `shop`
+namespace program
+
+struct Address { city: str, shop: aorta.orm.One<Shop> }
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "shops")
+struct Shop {
+    id: aorta.Id,
+    @aorta.orm.Entity(embedded: true)
+    address: Address,
+}

@@ -10,9 +10,16 @@ priv const ACTIONS: [str; 5] = ["CASCADE", "RESTRICT", "SET NULL", "SET DEFAULT"
 priv const ON_RELATION: [str; 6] =
     ["here", "there", "through", "order", "on_delete", "on_update"]
 
+/// What a field of an embedded struct can say.
+priv const ON_EMBEDDED: [str; 6] = ["column", "was", "sql_type", "default", "unique", "index"]
+
 /// A field that is a column.
 priv struct PlannedColumn {
+    /// Its name in `Post.c()`.
     field: str,
+    /// The field of the entity, and the field of the struct embedded in it, or empty.
+    outer: str,
+    inside: str,
     name: str,
     /// The field's type.
     whole: std.meta.Ty,
@@ -114,6 +121,90 @@ priv fn fields_of(s: std.meta.Schema, def: std.meta.Def) -> Vec<std.meta.Field> 
     match std.meta.def_info(s, def).shape { .Struct { fields, .. } => fields, _ => [] }
 }
 
+/// A field, or one of a struct embedded in `outer`, as if it were the entity's own.
+priv struct Placed { field: std.meta.Field, outer: str, inside: str }
+
+/// `fields` with those of embedded structs in their place.
+priv fn placed(s: std.meta.Schema, fields: Vec<std.meta.Field>) -> Vec<Placed>
+    fails { std.meta.Refused }
+{
+    let out: Vec<Placed> = []
+    for f in fields {
+        if !std.meta.attr_bool(f.attrs, "embedded")? {
+            out.push(Placed { field: f.clone(), outer: f.name.clone(), inside: "" })
+            continue
+        }
+
+        for a in f.attrs {
+            if a.key != "embedded" && a.key != "column" {
+                fail refused(f.name, "`${a.key}` goes on a field of the embedded struct")
+            }
+        }
+
+        let prefix = column_name(f)?
+        for x in embedded_fields(s, f)? {
+            let name = "${prefix}_${column_name(x)?}"
+            let was = std.meta.attr_str(x.attrs, "was", "")?
+
+            let attrs = [a.clone() for a in x.attrs if a.key != "column" && a.key != "was"]
+            attrs.push(std.meta.AttrArg { key: "column", value: .Str { value: name } })
+            if was != "" {
+                attrs.push(std.meta.AttrArg {
+                    key: "was",
+                    value: .Str { value: "${prefix}_$was" },
+                })
+            }
+
+            out.push(Placed {
+                field: std.meta.Field { name: "${f.name}_${x.name}", attrs, ..x.clone() },
+                outer: f.name.clone(),
+                inside: x.name.clone(),
+            })
+        }
+    }
+
+    out
+}
+
+/// The fields of the struct that `f` embeds.
+priv fn embedded_fields(s: std.meta.Schema, f: std.meta.Field) -> Vec<std.meta.Field>
+    fails { std.meta.Refused }
+{
+    if std.meta.instance_item(s, f.ty, "std.Option") is .Some(_) {
+        fail refused(f.name, "an embedded struct can't be an `Option`, but its fields can")
+    }
+
+    let fields: Vec<std.meta.Field> = match s.types[f.ty.id] {
+        .Named { def, .. } => fields_of(s, def)
+        _ => []
+    }
+    if fields.is_empty() { fail refused(f.name, "`embedded` goes on a struct with fields") }
+
+    for x in fields {
+        if relation_of(s, x) is .Some(_) {
+            fail refused(f.name, "an embedded struct can't have relations, such as `${x.name}`")
+        }
+
+        for a in x.attrs {
+            if !ON_EMBEDDED.to_vec().contains(a.key) {
+                fail refused(
+                    f.name,
+                    "`${a.key}` can't go on `${x.name}`, inside an embedded struct",
+                )
+            }
+        }
+    }
+
+    fields
+}
+
+/// The columns and relations that the entity `def` says it has.
+priv fn placed_fields_of(s: std.meta.Schema, def: std.meta.Def) -> Vec<std.meta.Field>
+    fails { std.meta.Refused }
+{
+    [p.field.clone() for p in placed(s, fields_of(s, def))?]
+}
+
 /// The primary key among `fields`: those marked `pk`, or else `id`.
 priv fn keys_among(fields: Vec<std.meta.Field>, owner: str, at: str) -> Vec<std.meta.Field>
     fails { std.meta.Refused }
@@ -212,7 +303,7 @@ priv fn planned_relation(
     }
 
     let other_name = std.meta.def_info(s, def).name
-    let theirs = fields_of(s, def)
+    let theirs = placed_fields_of(s, def)?
 
     let here = std.meta.attr_str(f.attrs, "here", "")?
     let there = std.meta.attr_str(f.attrs, "there", "")?
@@ -339,7 +430,7 @@ priv fn planned_join(
     }
 
     let join_name = std.meta.def_info(s, def).name
-    let fields = fields_of(s, def)
+    let fields = placed_fields_of(s, def)?
     let second = fields.find({ x => x.name == steps[1] })
         ?? fail refused(f.name, "$join_name has no field `${steps[1]}`")
 
@@ -432,10 +523,12 @@ priv fn given_by(s: std.meta.Schema, f: std.meta.Field, keys: Vec<str>) -> Given
 
 priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
     let info = std.meta.def_info(s, s.target)
-    let fields = s.fields()
-    if fields.is_empty() {
+    if s.fields().is_empty() {
         fail refused("", "@derive(aorta.orm.Entity) goes on a struct with fields")
     }
+
+    let all = placed(s, s.fields())?
+    let fields = [p.field.clone() for p in all]
 
     std.meta.check_target_non_generic(s, "aorta.orm.Entity")?
 
@@ -469,7 +562,8 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
     let version_ty: Option<std.meta.Ty> = .None
     let columns: Vec<PlannedColumn> = []
     let relations: Vec<PlannedRelation> = []
-    for f in fields {
+    for p in all {
+        let f = p.field.clone()
         let relation = relation_of(s, f)
 
         for a in f.attrs {
@@ -549,10 +643,13 @@ priv fn planned_entity(s: std.meta.Schema) -> Plan fails { std.meta.Refused } {
 
         columns.push(PlannedColumn {
             field: f.name.clone(),
+            outer: p.outer.clone(),
+            inside: p.inside.clone(),
             name,
             whole: f.ty,
             inner: std.meta.instance_item(s, f.ty, "std.Option") ?? f.ty,
-            given: given_by(s, f, key_names)?,
+            // An insert says the whole struct or nothing.
+            given: if p.inside == "" { given_by(s, f, key_names)? } else { .Always },
             was: std.meta.attr_str(f.attrs, "was", "")?,
             sql_type: std.meta.attr_str(f.attrs, "sql_type", "")?,
             default,
@@ -677,6 +774,18 @@ priv fn write_items(
     for c in plan.columns {
         if c.given == .Never { continue }
         names.push(std.meta.str_lit(mut b, c.name))
+
+        if c.inside != "" {
+            if !fields.any({ f => f.name == c.outer }) {
+                fields.push(std.meta.StructField {
+                    name: c.outer.clone(),
+                    ty: field_ty(s, c.outer)?,
+                })
+            }
+
+            values.push(quote { $given::<$(c.whole)>($first.$(c.outer).$(c.inside)) })
+            continue
+        }
 
         // `.None` stands for the default, also where the column allows NULL.
         let by_default = c.given == .OrDefault
@@ -924,6 +1033,15 @@ priv fn table_expr(s: std.meta.Schema, mut b: std.meta.Builder, plan: Plan) -> s
     }
 }
 
+/// The type of the entity's field `name`.
+priv fn field_ty(s: std.meta.Schema, name: str) -> std.meta.Ty fails { std.meta.Refused } {
+    let .Some(found) = s.fields().find({ f => f.name == name }) else {
+        fail refused(name, "there is no such field")
+    }
+
+    found.ty
+}
+
 priv struct ColumnParts {
     names: Vec<std.meta.Expr>,
     /// The fields of `Post.Columns`, and their values.
@@ -961,6 +1079,8 @@ priv fn column_parts(
         value_of: quote { $no_value() },
     }
 
+    // The fields so far of an embedded struct.
+    let inside: Vec<std.meta.FieldInit> = []
     let slot: u64 = 0
     for c in plan.columns {
         out.names.push(std.meta.str_lit(mut b, c.name))
@@ -975,18 +1095,45 @@ priv fn column_parts(
             value: quote { $new_col::<$me, $(c.inner), $(c.whole)>($(c.name)) },
         })
 
-        out.reads.push(std.meta.FieldInit {
-            name: c.field.clone(),
+        let read = std.meta.FieldInit {
+            name: if c.inside == "" { c.field.clone() } else { c.inside.clone() },
             value: quote { $cell::<$(c.whole)>($first, $second, $slot)? },
-        })
+        }
+
+        if c.inside == "" {
+            out.reads.push(read)
+        } else {
+            inside.push(read)
+
+            // The struct is complete with its last field.
+            let next = plan.columns.get_view(slot + 1)
+            if !(next is .Some(n) && n.inside != "" && n.outer == c.outer) {
+                let struct_ty = field_ty(s, c.outer)?
+                let .Named { def, .. } = s.types[struct_ty.id] else {
+                    fail refused(c.outer, "`embedded` goes on a struct with fields")
+                }
+
+                out.reads.push(std.meta.FieldInit {
+                    name: c.outer.clone(),
+                    value: quote { $def { ..$inside } },
+                })
+                inside = []
+            }
+        }
 
         out.column_for = quote {
             if $first == $(c.field) { $(c.name) } else { $(out.column_for) }
         }
 
+        let value = if c.inside == "" {
+            quote { $first.$(c.field) }
+        } else {
+            quote { $first.$(c.outer).$(c.inside) }
+        }
+
         out.value_of = quote {
             if $second == $(c.name) {
-                $stored::<$(c.whole)>($first.$(c.field))
+                $stored::<$(c.whole)>($value)
             } else {
                 $(out.value_of)
             }
