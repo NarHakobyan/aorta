@@ -289,6 +289,26 @@ priv fn steps() -> Vec<Step> {
             } },
         }
         Step {
+            what: "a new table that shares an enum type whose values change",
+            change: { mut all => {
+                edit_column(mut all, "users", "role", { mut c =>
+                    c.choices = ["USER", "EDITOR", "ADMIN"]
+                })
+
+                all.push(Table {
+                    name: "invitations",
+                    columns: [
+                        TableColumn { name: "id", sql_type: "uuid" },
+                        TableColumn {
+                            choices: ["USER", "EDITOR", "ADMIN"],
+                            ..plain("role", "\"users_role_enum\"")
+                        },
+                    ],
+                    key: Rule { columns: ["id"] },
+                })
+            } },
+        }
+        Step {
             what: "a new table whose mark names one that stays",
             change: { mut all =>
                 all.push(Table {
@@ -409,6 +429,101 @@ test "every kind of change can be generated, run, undone and run again" {
                     assert shape(db.schema)? == after
                 }
             }
+        }
+    }
+}
+
+/// `tables()` with two more columns in `folders`: `kind` shares the enum type of `users.role`, and
+/// `state` has a type of its own.
+priv fn sharing_an_enum() -> Vec<Table> {
+    let out = tables()
+
+    out[4].columns.push(TableColumn {
+        choices: ["USER", "ADMIN"],
+        ..plain("kind", "\"users_role_enum\"")
+    })
+
+    out[4].columns.push(TableColumn {
+        choices: ["new", "old"],
+        ..plain("state", "\"folders_state_enum\"")
+    })
+
+    out
+}
+
+/// Migrates rows from `sharing_an_enum()` to `wanted`, back, and there again. Answers whether the
+/// tables were right each time.
+priv fn goes_there_and_back(schema: str, wanted: Vec<Table>) -> bool
+    needs { sql.Db }
+    fails { sql.Error, CompareError }
+{
+    let first = next([], sharing_an_enum(), "first")?
+    let _ = migrate([first.clone()])?
+    sql.exec_script(ROWS)?
+    sql.exec_script("UPDATE folders SET kind = 'ADMIN', state = 'new'")?
+    let before = shape(schema)?
+
+    let all: Vec<Migration> = [first.clone(), next([first.clone()], wanted, "second")?]
+    let _ = migrate(all)?
+    let arrived = compare(wanted, all)?.is_empty()
+    let after = shape(schema)?
+
+    let _ = revert(all)?
+    let returned = shape(schema)? == before
+
+    let _ = migrate(all)?
+    arrived && returned && shape(schema)? == after
+}
+
+/// How many folders still have the `kind` that [[goes_there_and_back]] gave all three.
+priv fn kept_kinds() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM folders WHERE kind::text = 'ADMIN'".scalar<i64>()?
+}
+
+test "a column can leave an enum type whose values change" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let wanted = sharing_an_enum()
+
+            edit_column(mut wanted, "users", "role", { mut c =>
+                c.choices = ["USER", "EDITOR", "ADMIN"]
+            })
+
+            edit_column(mut wanted, "folders", "kind", { mut c => {
+                c.sql_type = "text"
+                c.choices = []
+            } })
+
+            assert goes_there_and_back(db.schema, wanted)?
+            assert kept_kinds()? == 3
+        }
+    }
+}
+
+test "a column can move between two enum types whose values both change" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            let wanted = sharing_an_enum()
+
+            edit_column(mut wanted, "users", "role", { mut c =>
+                c.choices = ["USER", "EDITOR", "ADMIN"]
+            })
+
+            for name in ["kind", "state"] {
+                edit_column(mut wanted, "folders", name, { mut c => {
+                    c.sql_type = "\"folders_state_enum\""
+                    c.choices = ["new", "old", "USER", "ADMIN"]
+                } })
+            }
+
+            assert goes_there_and_back(db.schema, wanted)?
+            assert kept_kinds()? == 3
         }
     }
 }

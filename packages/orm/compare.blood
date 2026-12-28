@@ -337,21 +337,22 @@ priv fn changes(from: Vec<Table>, to: Vec<Table>, renames: Renames, undoing: boo
     let types_there = enums_of(have)
     let types_wanted = enums_of(to)
 
+    // Both versions of a type exist until nothing uses the old one, a dropped table included.
+    let remade: Vec<RemadeEnum> = []
     for (name, choices) in types_wanted {
-        if !types_there.any({ o => o.0 == name }) { w.statements.push(create_enum(name, choices)) }
+        if types_there.find({ o => o.0 == name }) is .Some((_, before)) {
+            if before == choices { continue }
+            remade.push(remake_enum(name, before, choices, mut w))
+        }
+
+        w.statements.push(create_enum(name, choices))
     }
 
     for t in have {
         let .Some(n) = named(to, t.name) else { continue }
 
         for c in t.columns {
-            if n.column(c.name) is .Some(wanted) { alter_column(t.name, c, wanted, mut w) }
-        }
-    }
-
-    for (name, after) in types_wanted {
-        if types_there.find({ o => o.0 == name }) is .Some((_, before)) && before != after {
-            change_enum(have, to, name, before, after, mut w)
+            if n.column(c.name) is .Some(wanted) { alter_column(t.name, c, wanted, remade, mut w) }
         }
     }
 
@@ -396,6 +397,8 @@ priv fn changes(from: Vec<Table>, to: Vec<Table>, renames: Renames, undoing: boo
     for (name, _) in types_there {
         if !types_wanted.any({ o => o.0 == name }) { w.statements.push("DROP TYPE $name") }
     }
+
+    for e in remade { w.statements.push("DROP TYPE ${e.old}") }
 
     add_rules(have, to, mut w)
 
@@ -514,38 +517,22 @@ priv fn create_enum(name: str, choices: Vec<str>) -> str {
 
 priv fn text_literal(text: str) -> str { "'${text.replace("'", "''")}'" }
 
-/// PostgreSQL can add a value to a type but not take one away, so the type is made again.
-priv fn change_enum(
-    have: Vec<Table>,
-    to: Vec<Table>,
+/// An enum type whose values change. PostgreSQL can add a value to a type but not take one away, so
+/// the type is made again.
+priv struct RemadeEnum {
     name: str,
-    before: Vec<str>,
-    after: Vec<str>,
-    mut w: Written,
-) {
+    /// What the version without the change is called until it's dropped.
+    old: str,
+    /// The values that the new version doesn't have.
+    gone: Vec<str>,
+}
+
+/// Makes room for the new version of the type `name`.
+priv fn remake_enum(name: str, before: Vec<str>, after: Vec<str>, mut w: Written) -> RemadeEnum {
     let old = quoted_name("old_${name.replace("\"", "")}")
     w.statements.push("ALTER TYPE $name RENAME TO $old")
-    w.statements.push(create_enum(name, after))
 
-    let gone = [c.clone() for c in before if !after.contains(c)]
-    for t in have {
-        let .Some(n) = named(to, t.name) else { continue }
-
-        for c in t.columns {
-            if c.sql_type != name { continue }
-            let .Some(wanted) = n.column(c.name) else { continue }
-
-            w.retype(t.name, c, name, "::text", wanted.default)
-
-            if !gone.is_empty() {
-                w.warnings.push(
-                    "This fails if ${t.name}.${c.name} is still ${std.text.join(gone, " or ")} in any row.",
-                )
-            }
-        }
-    }
-
-    w.statements.push("DROP TYPE $old")
+    RemadeEnum { name: name.clone(), old, gone: [c.clone() for c in before if !after.contains(c)] }
 }
 
 priv fn drop_column(t: Table, n: Table, c: TableColumn, mut w: Written) {
@@ -562,9 +549,14 @@ priv fn drop_column(t: Table, n: Table, c: TableColumn, mut w: Written) {
     w.warnings.push(note)
 }
 
-/// Changes a column that stays. When only the values of its enum type change, [[change_enum]] does
-/// the rest.
-priv fn alter_column(table: str, c: TableColumn, wanted: TableColumn, mut w: Written) {
+/// Changes a column that stays. One whose enum type was `remade` moves to the new version.
+priv fn alter_column(
+    table: str,
+    c: TableColumn,
+    wanted: TableColumn,
+    remade: Vec<RemadeEnum>,
+    mut w: Written,
+) {
     let column = quoted_name(c.name)
 
     if c.sql_type != wanted.sql_type {
@@ -579,11 +571,15 @@ priv fn alter_column(table: str, c: TableColumn, wanted: TableColumn, mut w: Wri
         w.warnings.push(
             "The values of ${table}.${c.name} change from ${c.sql_type} to ${wanted.sql_type}. Those that don't fit are cut short or refused.",
         )
-    } else if c.default != wanted.default
-        && c.choices == wanted.choices
-        && !c.special
-        && !wanted.special
-    {
+    } else if remade.find({ e => e.name == c.sql_type }) is .Some(e) {
+        w.retype(table, c, c.sql_type, "::text", wanted.default)
+
+        if !e.gone.is_empty() {
+            w.warnings.push(
+                "This fails if ${table}.${c.name} is still ${std.text.join(e.gone, " or ")} in any row.",
+            )
+        }
+    } else if c.default != wanted.default && !c.special && !wanted.special {
         w.alter(table, if wanted.default == "" {
             "ALTER COLUMN $column DROP DEFAULT"
         } else {
