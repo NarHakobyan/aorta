@@ -123,6 +123,68 @@ test "a change writes only the columns it names, and when it happened" {
     }
 }
 
+test "a change can add to a number" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script(TABLES)?
+            sql.exec_script(ROWS)?
+
+            let views = Post.c().views
+            let .Some(first) = Post.change(id_of(11)).add(views, 3).row()? else {
+                fail std.NotFound {}
+            }
+            assert first.views == 8
+
+            assert Post.change_where(views.gt(7)).add(views, -10).run()? == 2
+            assert [
+                p.views
+                for p in Post.query().order(Post.c().id, .Asc).all()?
+            ] == [-2, -1, 7]
+        }
+    }
+}
+
+@derive(Entity)
+@Entity(table: "gauges")
+struct Gauge {
+    @Entity(pk: true)
+    name: str,
+    small: i16,
+    medium: Option<i32>,
+    light: f32,
+    heavy: f64,
+}
+
+test "any kind of number can be added to" {
+    provide { std.sys.Host } {
+        let db = TestDatabase.open()?
+        defer db.close()?
+
+        provide { sql.pg.Pooled(db.pool) } {
+            sql.exec_script("CREATE TABLE gauges (name text PRIMARY KEY, small smallint NOT NULL, medium integer, light real NOT NULL, heavy double precision NOT NULL)")?
+
+            let _ = Gauge.insert(Gauge.New { name: "a", small: 1, light: 0.5, heavy: 0.25 })?
+            let c = Gauge.c()
+            let .Some(a) = Gauge.change("a")
+                .add(c.small, 2)
+                .add(c.medium, 1)
+                .add(c.light, 0.25)
+                .add(c.heavy, 0.5)
+                .row()?
+            else { fail std.NotFound {} }
+
+            assert a.small == 3 && a.medium is .None && a.light == 0.75 && a.heavy == 0.75
+
+            let _ = Gauge.change("a").set(c.medium, .Some(4)).run()?
+            let .Some(b) = Gauge.change("a").add(c.medium, -5).row()? else { fail std.NotFound {} }
+            assert b.medium == .Some(-1)
+        }
+    }
+}
+
 test "a change that sets nothing only marks the row as changed" {
     provide { std.sys.Host } {
         let db = TestDatabase.open()?

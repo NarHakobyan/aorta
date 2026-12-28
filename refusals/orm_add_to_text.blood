@@ -1,0 +1,8 @@
+// expect: no impl of `aorta.orm.Number` for `str`
+namespace program
+
+@derive(aorta.orm.Entity)
+@aorta.orm.Entity(table: "notes")
+struct Note { id: aorta.Id, title: str }
+
+fn longer(id: aorta.Id) -> aorta.orm.Change<Note> { Note.change(id).add(Note.c().title, "!") }

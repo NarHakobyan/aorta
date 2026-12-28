@@ -317,7 +317,7 @@ let changed = Post.change(made.id).set(Post.c().subtitle, .Some("World")).row()?
 let gone = Post.delete_where(Post.c().user_id.eq(user_id))?
 ```
 
-An insert answers the whole row, with the id made here and the times made by the database. `insert_all` adds many rows, all or none. A change writes only the columns it names, plus the `updated` one. Changing or deleting takes an id or a condition, and a condition that says nothing is refused.
+An insert answers the whole row, with the id made here and the times made by the database. `insert_all` adds many rows, all or none. A change writes only the columns it names, plus the `updated` one. `add(Post.c().views, 1)` adds to a number without losing what others add at the same time. Changing or deleting takes an id or a condition, and a condition that says nothing is refused.
 
 ### Migrations
 
@@ -354,6 +354,7 @@ Compare in a test too, so that nobody forgets a migration. [blood-server](https:
 | `select` in the find options | `excerpts`, which answers a struct of its own |
 | `setLock` | `lock` |
 | `stream` | `batches` |
+| `increment`, `decrement` | `change(id).add(column, by)` |
 | `repository.save(entity)` | `insert`, or `change` with the columns to write |
 | `TypeOrmModule.forRoot` | `provide { sql.pg.Pooled(pool) }` |
 | `@InjectRepository` | `needs { sql.Db }` |

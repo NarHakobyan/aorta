@@ -132,7 +132,12 @@ priv fn only_where(condition: sql.Query) -> sql.Query fails { sql.Error } {
 
 /// New values for some columns of some rows of `E`. Nothing happens before [[Change.run]] or
 /// [[Change.row]].
-pub struct Change<E> { priv condition: sql.Query, priv names: Vec<str>, priv values: Vec<sql.Val> }
+pub struct Change<E> {
+    priv condition: sql.Query,
+    priv names: Vec<str>,
+    /// What each of the columns becomes, as SQL.
+    priv values: Vec<sql.Query>,
+}
 
 /// For derived code: `Post.change(id)`.
 pub fn aorta.orm.internal.change<E: Entity, K: Column>(key: K) -> Change<E> {
@@ -155,7 +160,29 @@ pub fn Change.set<E: Entity, T, F: Column>(
     value: F,
 ) -> Change<E> {
     c.names.push(column.name.clone())
-    c.values.push(F.stored(value))
+    c.values.push(sql"${F.stored(value)}")
+    c
+}
+
+/// A number, for [[Change.add]].
+pub trait Number {}
+
+impl Number for i16 {}
+impl Number for i32 {}
+impl Number for i64 {}
+impl Number for f32 {}
+impl Number for f64 {}
+
+/// Adds `by`, which can be negative, to what `column` has when the change is made. Nothing gets
+/// lost when others add to it at the same time, unlike when the sum is worked out here. A `NULL`
+/// stays one.
+pub fn Change.add<E: Entity, T: Column + Number, F>(
+    move c: Change<E>,
+    column: Col<E, T, F>,
+    by: T,
+) -> Change<E> {
+    c.names.push(column.name.clone())
+    c.values.push(sql"${column_of(E.table_name(), column.name)} + ${Column.stored<T>(by)}")
     c
 }
 
