@@ -102,6 +102,24 @@ test "an address of your own puts the bucket in the path" {
     assert bucket.key_of(bucket.public_url("a.png")) == .Some("a.png")
 }
 
+test "the signature covers the host as it's sent, without capitals or the usual port" {
+    let signed: Vec<Option<str>> = [
+        put_request(
+            Bucket { endpoint: .Some(address.clone()), ..example_bucket() },
+            "a.png",
+            "image/png",
+            [],
+            .Private,
+            MAY_24_2013,
+        )?.headers.get("Authorization")
+        for address in ["http://store.example", "http://store.example:80", "http://Store.Example"]
+    ]
+
+    assert signed[0].is_some()
+    assert signed[1] == signed[0]
+    assert signed[2] == signed[0]
+}
+
 test "a refusal from the store is a failure, not silence" {
     provide { std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
         http.ClientStubCtrl.on_put("/images/a.png", 403, "<Error><Code>AccessDenied</Code></Error>")

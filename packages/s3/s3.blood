@@ -36,11 +36,14 @@ pub fn Bucket.put(b: Bucket, key: str, content_type: str, bytes: Vec<u8>, access
         bytes,
         access,
         basic_time(std.sys.Clock.wall()),
-    ) catch { e => fail Failed.Unreachable { why: "$e" } }
+    ) catch {
+        http.BadUrl { url } => fail Failed.Unreachable { why: "'$url' isn't a web address" }
+        e => fail Failed.Unreachable { why: "$e" }
+    }
 
     let res = http.Client.execute(req) catch { e => fail Failed.Unreachable { why: "$e" } }
     if !res.is_ok() {
-        let said = std.bytes.to_str(res.body) ?? ""
+        let said = std.text.from_utf8_lossy(res.body)
 
         fail Failed.Refused {
             status: res.status,
@@ -77,19 +80,22 @@ priv fn put_request(
     access: Access,
     time: str,
 ) -> http.ClientRequest
-    fails { http.InvalidHeader }
+    fails { http.InvalidHeader, http.BadUrl }
 {
     let url = b.public_url(key)
-    let (host, path) = host_and_path(url)
+    let address = http.parse_url(url)?
     let hash = sha256_hex(bytes)
 
-    let headers: Vec<(str, str)> = [("content-type", content_type.clone()), ("host", host)]
+    let headers: Vec<(str, str)> = [
+        ("content-type", content_type.clone()),
+        ("host", host_header(address)),
+    ]
     if access is .PublicRead { headers.push(("x-amz-acl", "public-read")) }
     headers.push(("x-amz-content-sha256", hash.clone()))
     headers.push(("x-amz-date", time.clone()))
 
     let req = http.ClientRequest.put(url)
-        .with_header("Authorization", authorization(b, "PUT", path, headers, hash, time))?
+        .with_header("Authorization", authorization(b, "PUT", address.target, headers, hash, time))?
         .with_bytes_body(bytes.clone())
 
     for (name, value) in headers {
@@ -99,16 +105,13 @@ priv fn put_request(
     req
 }
 
-/// Splits `https://host:port/path`.
-priv fn host_and_path(url: str) -> (str, str) {
-    let rest = if url.starts_with("https://") {
-        url[8..url.len()].clone()
+/// The `Host` that `http` sends for `address`: it leaves out the port that the scheme means anyway.
+priv fn host_header(address: http.Url) -> str {
+    if address.port == http.default_port(address.scheme) {
+        address.host.clone()
     } else {
-        url.replace("http://", "")
+        "${address.host}:${address.port}"
     }
-
-    let slash = rest.find("/") ?? rest.len()
-    (rest[0..slash].clone(), rest[slash..rest.len()].clone())
 }
 
 /// The `Authorization` header of Amazon's Signature Version 4. `path` is already encoded, `headers`
