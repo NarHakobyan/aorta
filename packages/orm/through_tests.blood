@@ -89,7 +89,7 @@ priv fn tag_names(a: Article) -> Option<Vec<str>> {
 priv fn titles(articles: Vec<Article>) -> Vec<str> { [a.title.clone() for a in articles] }
 
 test "a relation can lead over a join entity, from both sides" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -113,7 +113,7 @@ test "a relation can lead over a join entity, from both sides" {
 }
 
 test "a relation over a join entity can have a query of its own" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -143,7 +143,7 @@ test "a relation over a join entity can have a query of its own" {
 }
 
 test "rows can be chosen by rows on the other side of a join entity" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -164,7 +164,7 @@ test "rows can be chosen by rows on the other side of a join entity" {
 }
 
 test "a join entity can connect the rows of one table with each other" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 

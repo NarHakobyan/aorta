@@ -2,13 +2,16 @@ namespace aorta.orm
 
 // What the tests share: a schema of their own in a real PostgreSQL, and the entities they use.
 
+/// What a test with a database needs. The connection to it isn't encrypted.
+bundle TestHost = { std.sys.Host, crypto.Unaudited, tls.Disabled }
+
 /// Gone when the test ends. Needs `TEST_DATABASE_URL`, which `sh scripts/test.sh` sets.
 linear struct TestDatabase { pool: sql.pg.Pool, schema: str }
 
 fn TestDatabase.open() -> TestDatabase
     needs {
         std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random,
-        std.sys.TlsRoots,
+        std.sys.TlsRoots, crypto.Crypto, tls.Tls,
     }
     fails { sql.Error, pg.Error, std.os.Errno, std.NotFound }
 {
@@ -29,6 +32,7 @@ fn TestDatabase.open() -> TestDatabase
 fn TestDatabase.close(move db: TestDatabase)
     needs {
         std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        crypto.Crypto, tls.Tls,
     }
     fails { sql.Error }
 {

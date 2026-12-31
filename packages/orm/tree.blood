@@ -30,7 +30,7 @@ pub fn aorta.orm.internal.descendants<E: Entity + sql.Row>(
 }
 
 /// For derived code: `Folder.tree(id)`.
-pub fn aorta.orm.internal.tree<E: Entity + sql.Row>(
+pub fn aorta.orm.internal.tree<E: Entity + sql.Row + std.Storable>(
     key: Vec<sql.Val>,
     parent: str,
     order: str,
@@ -87,7 +87,7 @@ priv fn grown<E: Entity>(move rows: Vec<E>, parent: str) -> Option<E> {
     let waiting: Map<str, Vec<E>> = Map.new()
 
     loop {
-        let row = pop_last(mut rows) ?? return .None
+        let row = rows.try_pop() ?? return .None
 
         let children = waiting.remove(std.text.show(Entity.value_of<E>(row, key))) ?? []
         // They were found from the last to the first.
@@ -102,5 +102,3 @@ priv fn grown<E: Entity>(move rows: Vec<E>, parent: str) -> Option<E> {
         waiting.insert(move above, move siblings)
     }
 }
-
-priv fn pop_last<T>(mut rows: Vec<T>) -> Option<T> { (try rows.pop()).ok() }

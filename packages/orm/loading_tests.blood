@@ -11,7 +11,7 @@ priv fn names_of(folders: Many<Folder>) -> Option<Vec<str>> {
 }
 
 test "a relation's own query loads relations of its rows" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -42,7 +42,7 @@ test "a relation's own query loads relations of its rows" {
 }
 
 test "rows that several others lead to each get their own relations" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -71,7 +71,7 @@ test "rows that several others lead to each get their own relations" {
 }
 
 test "a relation's own query filters and sorts its rows" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -106,7 +106,7 @@ test "a relation's own query filters and sorts its rows" {
 }
 
 test "a page of a relation counts for each row it starts from" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -134,7 +134,7 @@ test "a page of a relation counts for each row it starts from" {
 }
 
 test "both ends of a relation can be the same table, however deep" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -162,7 +162,7 @@ test "both ends of a relation can be the same table, however deep" {
 }
 
 test "a relation's rows can be sorted by the rows they belong to" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -182,7 +182,7 @@ test "a relation's rows can be sorted by the rows they belong to" {
 }
 
 test "the rows of a relation can't be locked" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -206,7 +206,7 @@ test "the rows of a relation can't be locked" {
 }
 
 test "loading a relation again replaces what was asked before" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 

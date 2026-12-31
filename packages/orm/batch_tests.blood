@@ -18,7 +18,7 @@ priv fn batches_of(size: u64) -> Vec<(Vec<str>, bool)> needs { sql.Db } fails { 
 }
 
 test "rows can come in batches" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -36,7 +36,7 @@ test "rows can come in batches" {
 }
 
 test "batches show the rows as they were at the start" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -57,7 +57,7 @@ test "batches show the rows as they were at the start" {
 }
 
 test "batches work inside a transaction, and inside each other" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -97,7 +97,7 @@ priv fn pairs_of() -> Vec<str> needs { sql.Db } fails { sql.Error } {
 }
 
 test "a batch that fails ends the rest" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 

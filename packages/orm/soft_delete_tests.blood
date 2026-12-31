@@ -77,7 +77,7 @@ priv fn emails(q: Query<Member>) -> Vec<str> needs { sql.Db } fails { sql.Error 
 }
 
 test "queries leave out soft-deleted rows, unless they're asked for" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -106,7 +106,7 @@ test "queries leave out soft-deleted rows, unless they're asked for" {
 }
 
 test "relations leave out soft-deleted rows too" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -155,7 +155,7 @@ test "relations leave out soft-deleted rows too" {
 }
 
 test "soft-deleting and restoring count as changes" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -190,7 +190,7 @@ test "soft-deleting and restoring count as changes" {
 }
 
 test "changes leave soft-deleted rows alone, but deletions reach them" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -219,7 +219,7 @@ test "changes leave soft-deleted rows alone, but deletions reach them" {
 }
 
 test "a soft-deleted row gives its unique values free" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -259,7 +259,7 @@ priv fn failure(row: Member.New) -> Option<sql.Error>
 }
 
 test "an upsert never changes a soft-deleted row, even by its key" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 

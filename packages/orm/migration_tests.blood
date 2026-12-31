@@ -24,7 +24,7 @@ priv fn notes() -> Vec<Migration> {
 }
 
 test "migrations run once each, and are listed once they have" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -41,7 +41,7 @@ test "migrations run once each, and are listed once they have" {
 }
 
 test "undoing takes back the newest migration, whatever its SQL contains" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -62,7 +62,7 @@ test "undoing takes back the newest migration, whatever its SQL contains" {
 }
 
 test "an undo that fails halfway changes nothing" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -79,7 +79,7 @@ test "an undo that fails halfway changes nothing" {
 }
 
 test "a migration that isn't in the list can't be undone" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -119,7 +119,7 @@ priv fn has_index() -> bool needs { sql.Db } fails { sql.Error } {
 }
 
 test "a migration can run outside a transaction, in its turn" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -148,7 +148,7 @@ test "a migration can run outside a transaction, in its turn" {
 }
 
 test "the first migration can run outside a transaction" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -173,7 +173,7 @@ test "the first migration can run outside a transaction" {
 }
 
 test "outside a transaction only one statement can run" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -200,7 +200,7 @@ test "outside a transaction only one statement can run" {
 }
 
 test "migrations can be marked as run without running them" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -234,7 +234,7 @@ test "the file of a migration says if it runs outside a transaction" {
 }
 
 test "an index that couldn't be finished doesn't count as made" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 

@@ -1,4 +1,4 @@
-// expect: expected another type, found `aorta.orm.Chosen<program.Note, program.Card>`
+// expect: expected `aorta.orm.Chosen<program.User, program.Card>`, found `aorta.orm.Chosen<program.Note, program.Card>`
 namespace program
 
 @derive(aorta.orm.Entity)

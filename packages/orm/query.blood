@@ -379,7 +379,10 @@ pub fn Query.lock<E: Entity>(
     q
 }
 
-pub fn Query.all<E: Entity + sql.Row>(q: Query<E>) -> Vec<E> needs { sql.Db } fails { sql.Error } {
+pub fn Query.all<E: Entity + sql.Row + std.Storable>(q: Query<E>) -> Vec<E>
+    needs { sql.Db }
+    fails { sql.Error }
+{
     found_by<E>(q, window_of(q))?
 }
 
@@ -403,10 +406,10 @@ pub fn Query.excerpts<E: Entity, P: sql.Row>(q: Query<E>, _columns: Chosen<E, P>
 /// so this holds on to a connection until the end. What `f` does without a transaction needs
 /// another connection, and stays done if a later batch fails.
 @inline
-pub fn Query.batches<T: Entity + sql.Row>(
+pub fn Query.batches<T: Entity + sql.Row + std.Storable>(
     q: Query<T>,
     size: u64,
-    f: |Vec<T>| -> () from { f } fails E,
+    f: Vec<T> -> () from { f } fails E,
 ) needs { sql.Db } fails { sql.Error, E } {
     let id = sql.Db.begin(.Deferred)?
     let committed = false
@@ -437,7 +440,11 @@ pub fn aorta.orm.internal.open_cursor<E: Entity + sql.Row>(q: Query<E>, size: u6
 }
 
 /// For [[Query.batches]].
-pub fn aorta.orm.internal.next_batch<E: Entity + sql.Row>(q: Query<E>, size: u64, id: u64) -> Vec<E>
+pub fn aorta.orm.internal.next_batch<E: Entity + sql.Row + std.Storable>(
+    q: Query<E>,
+    size: u64,
+    id: u64,
+) -> Vec<E>
     needs { sql.Db }
     fails { sql.Error }
 {
@@ -455,7 +462,7 @@ pub fn aorta.orm.internal.close_cursor(id: u64) needs { sql.Db } fails { sql.Err
 priv fn cursor(id: u64) -> sql.Query { sql.ident("aorta_rows_$id") }
 
 /// The first row, or `.None` when there's none.
-pub fn Query.first<E: Entity + sql.Row>(q: Query<E>) -> Option<E>
+pub fn Query.first<E: Entity + sql.Row + std.Storable>(q: Query<E>) -> Option<E>
     needs { sql.Db }
     fails { sql.Error }
 {
@@ -485,7 +492,7 @@ priv fn selecting<E: Entity>(q: Query<E>, columns: sql.Query, window: sql.Query)
     sql"SELECT $columns FROM ${sql.ident(E.table_name())} ${sql.where_all(conditions_of(q))} ${sql.order_by(q.orders)} $window ${q.locking}"
 }
 
-priv fn found_by<E: Entity + sql.Row>(q: Query<E>, window: sql.Query) -> Vec<E>
+priv fn found_by<E: Entity + sql.Row + std.Storable>(q: Query<E>, window: sql.Query) -> Vec<E>
     needs { sql.Db }
     fails { sql.Error }
 {

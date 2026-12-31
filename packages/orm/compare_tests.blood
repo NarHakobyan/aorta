@@ -13,7 +13,7 @@ priv fn next(before: Vec<Migration>, wanted: Vec<Table>, name: str) -> Migration
 }
 
 test "tables written by hand match the entities that describe them" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -30,7 +30,7 @@ test "tables written by hand match the entities that describe them" {
 }
 
 test "comparing leaves nothing behind" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -369,7 +369,7 @@ priv fn steps() -> Vec<Step> {
 }
 
 test "every kind of change can be generated, run, undone and run again" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         // The first migration is the same for every change.
         let start = TestDatabase.open()?
         defer start.close()?
@@ -497,7 +497,7 @@ priv fn kept_kinds() -> i64 needs { sql.Db } fails { sql.Error } {
 }
 
 test "a column can leave an enum type whose values change" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -520,7 +520,7 @@ test "a column can leave an enum type whose values change" {
 }
 
 test "a column can move between two enum types whose values both change" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -545,7 +545,7 @@ test "a column can move between two enum types whose values both change" {
 }
 
 test "a marked rename keeps the values, and an unmarked one says what it loses" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -591,7 +591,7 @@ test "a marked rename keeps the values, and an unmarked one says what it loses" 
 }
 
 test "what can fail or lose something is said" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -625,7 +625,7 @@ priv fn enum_warnings(first: Migration, wanted: Vec<Table>) -> Vec<str>
 }
 
 test "an enum type that something without an entity uses can't go, and that's said" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -678,7 +678,7 @@ test "an enum type that something without an entity uses can't go, and that's sa
 }
 
 test "what no entity can describe is left alone and listed" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -733,7 +733,7 @@ priv fn with_deleted_posts(deleted: str) -> Vec<Table> {
 }
 
 test "unique rules follow a table whose rows can be soft-deleted" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -785,7 +785,7 @@ struct Mood {
 }
 
 test "an enum can be stored as another type, or as one made by hand" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -830,7 +830,7 @@ priv fn library(key: str, key_type: str) -> Vec<Table> {
 }
 
 test "a key can change while other tables refer to it" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         // Its type, and then which column it is. The table it's in sorts before the one that refers
         // to it.
         for (before, after) in [
@@ -863,7 +863,7 @@ test "a key can change while other tables refer to it" {
 }
 
 test "a rule counts whatever its name is" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -895,7 +895,7 @@ test "a rule counts whatever its name is" {
 }
 
 test "nothing is generated while the database and the migrations are out of step" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -941,7 +941,7 @@ test "nothing is generated while the database and the migrations are out of step
 }
 
 test "a statement that PostgreSQL refuses is named" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 

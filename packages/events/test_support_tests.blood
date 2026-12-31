@@ -2,6 +2,9 @@ namespace aorta.events
 
 // What the tests share: a real PostgreSQL, events, and a list of what happened.
 
+/// What a test with a database needs. The connection to it isn't encrypted.
+bundle TestHost = { std.sys.Host, crypto.Unaudited, tls.Disabled }
+
 /// Needs `TEST_DATABASE_URL`, which `sh scripts/test.sh` sets.
 fn test_pool() -> sql.pg.Pool needs { std.sys.Env } fails { sql.Error, std.NotFound } {
     let url = std.sys.Env.var("TEST_DATABASE_URL") ?? fail std.NotFound {}

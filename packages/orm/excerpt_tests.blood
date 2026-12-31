@@ -12,7 +12,7 @@ struct Contact {
 }
 
 test "a query can answer some of the columns" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -43,7 +43,7 @@ test "a query can answer some of the columns" {
 }
 
 test "plain SQL can answer some of the columns too" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -62,7 +62,7 @@ test "plain SQL can answer some of the columns too" {
 }
 
 test "an excerpt has no place for relations" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -84,7 +84,7 @@ struct Author {
 }
 
 test "a row of handwritten SQL can hold ids, enums and times next to anything else" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 

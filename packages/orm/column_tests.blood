@@ -17,7 +17,7 @@ struct Sample {
 }
 
 test "every type of column is read as it was written" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -115,7 +115,7 @@ impl Column for Words {
 struct Profile { id: aorta.Id, options: Options, words: Words, more: Option<Options> }
 
 test "a type of your own can be a column, such as JSON or an array" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 

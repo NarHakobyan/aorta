@@ -114,7 +114,14 @@ priv fn relation_of(s: std.meta.Schema, f: std.meta.Field) -> Option<(std.meta.T
     .None
 }
 
-priv fn is_name(text: str) -> bool { (try sql.validate_ident(text)).is_ok() }
+/// Whether `text` can be an SQL name, by the rule of `sql.validate_ident`. A deriver can't call it:
+/// Blood gives derived code only what every package behind it may use, and `sql` has no `Random`.
+priv fn is_name(text: str) -> bool {
+    let bytes = std.bytes.of_str(text)
+    if bytes.is_empty() || bytes.len() > 128 || std.text.is_ascii_digit(bytes[0]) { return false }
+
+    bytes.all({ b => std.text.is_ascii_alnum(b) || b == '_' })
+}
 
 priv fn column_name(f: std.meta.Field) -> str fails { std.meta.Refused } {
     let name = std.meta.attr_str(f.attrs, "column", f.name)?

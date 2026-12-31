@@ -1,4 +1,4 @@
-// expect: missing_struct_field: name
+// expect: missing field `name: str` in `program.Thing.New`
 namespace program
 
 @derive(aorta.orm.Entity)

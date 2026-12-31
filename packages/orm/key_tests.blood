@@ -61,7 +61,7 @@ priv fn two_students() -> (aorta.Id, aorta.Id)
 }
 
 test "several fields can be the primary key together" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -95,7 +95,7 @@ test "several fields can be the primary key together" {
 }
 
 test "relations lead over a join entity whose key is both sides" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -126,7 +126,7 @@ test "relations lead over a join entity whose key is both sides" {
 }
 
 test "a table can get and lose a key of several columns" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -176,7 +176,7 @@ struct Mark {
 }
 
 test "the database can count a column" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -209,7 +209,7 @@ test "the database can count a column" {
 }
 
 test "a column that gets counted goes on from its highest number" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 

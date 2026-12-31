@@ -188,7 +188,7 @@ priv fn marks_of<E: Entity>(named: Vec<str>) -> Vec<sql.Query> {
 }
 
 /// For derived code: `Post.find(id)`.
-pub fn aorta.orm.internal.find<E: Entity + sql.Row>(key: Vec<sql.Val>) -> Option<E>
+pub fn aorta.orm.internal.find<E: Entity + sql.Row + std.Storable>(key: Vec<sql.Val>) -> Option<E>
     needs { sql.Db }
     fails { sql.Error }
 {

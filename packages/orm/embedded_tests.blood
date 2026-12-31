@@ -65,7 +65,7 @@ test "the fields of an embedded struct are columns" {
 }
 
 test "an embedded struct is written and read with its entity" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 

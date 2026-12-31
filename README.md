@@ -2,7 +2,7 @@
 
 A web framework for [Blood](https://github.com/anomalyco/blood), for people who like how NestJS organises an application. It builds on Blood's own `http` package and on the language's compile-time dependency injection, so there is no runtime container.
 
-> **Experimental.** Blood is pre-alpha and changes without backward compatibility. Its TLS and cryptography are unaudited, and a runtime trap in any handler stops the whole server. Don't use this in production.
+> **Experimental.** Blood is pre-alpha and changes without backward compatibility. Its own TLS and cryptography are unaudited, and a runtime trap in any handler stops the whole server. Don't use this in production.
 
 [blood-server](https://github.com/NarHakobyan/blood-server) is a complete application to start from: users, sign-in, posts, uploads and a PostgreSQL database.
 
@@ -28,10 +28,10 @@ deps: [
     }
 ]
 grants: [
-    Grant { via: ["aorta", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-    Grant { via: ["aorta", "http", "schedule"], caps: [.Clock] }
-    Grant { via: ["aorta", "http", "tls"], caps: [.Fs] }
-    Grant { via: ["aorta", "http", "tls.io"], caps: [.Fs, .Net] }
+    Grant { via: ["aorta", "http"], source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Grant { via: ["aorta", "http", "schedule"], source: .Blood, caps: [.Clock] }
+    Grant { via: ["aorta", "http", "tls"], source: .Blood, caps: [.Fs] }
+    Grant { via: ["aorta", "http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
 ]
 ```
 
@@ -65,13 +65,17 @@ The other packages are optional. Add the ones you need to `deps`:
     }
     Dep { name: "sql", source: .Blood, caps: [.Clock] }
     Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+    Dep { name: "crypto.awslc", source: .Blood, caps: [], allow_ffi: true }
+    Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
 ```
 
 and this among the `grants`:
 
 ```blood
-    Grant { via: ["sql.pg", "pg"], caps: [.Clock, .Fs, .Net, .Random] }
+    Grant { via: ["sql.pg", "pg"], source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
 ```
+
+Blood lets the program choose its cryptography, and a connection to PostgreSQL needs some. The last two packages bring AWS-LC. Provide them around everything else in `main`, with `crypto.awslc.Sys, crypto.awslc.Live, tls.awslc.Sys, tls.awslc.Live`. An `http.Client`, which `aorta.s3` calls, needs `tls.Tls` too. If you name `tls` in your own code, add `Dep { name: "tls", source: .Blood, caps: [.Fs] }` and remove its grant.
 
 `aorta.events` works with or without a database:
 
@@ -83,9 +87,9 @@ and this among the `grants`:
     }
 ```
 
-It uses Blood's `sql` either way. If `sql` isn't among your own `deps`, add `Grant { via: ["aorta.events", "sql"], caps: [.Clock] }`.
+It uses Blood's `sql` either way. If `sql` isn't among your own `deps`, add `Grant { via: ["aorta.events", "sql"], source: .Blood, caps: [.Clock] }`.
 
-`aorta.config` also needs `Grant { via: ["aorta.config", "config"], caps: [.Env, .Fs] }`. Blood takes one grant per package, so `aorta.s3` uses the ones for `http` above.
+`aorta.config` also needs `Grant { via: ["aorta.config", "config"], source: .Blood, caps: [.Env, .Fs] }`. Blood takes one grant per package, so `aorta.s3` uses the ones for `http` above.
 
 ## Controllers and guards
 
@@ -581,7 +585,7 @@ In a test, `aorta.events.EventBus.Recorder` keeps events instead of delivering t
 
 ## Develop
 
-You need Blood 0.0.25, Clang 16 or newer, and Docker for the tests of `aorta.orm` and `aorta.events`.
+You need Blood 0.0.28, Clang 16 or newer, and Docker for the tests of `aorta.orm` and `aorta.events`.
 
 ```sh
 blood pkg fetch

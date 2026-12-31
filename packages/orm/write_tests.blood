@@ -1,7 +1,7 @@
 namespace aorta.orm
 
 test "an insert answers the whole row, with what the app and the database filled in" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -25,7 +25,7 @@ test "an insert answers the whole row, with what the app and the database filled
 }
 
 test "many rows go in at once, and come back in the same order" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -63,7 +63,7 @@ test "many rows go in at once, and come back in the same order" {
 }
 
 test "a row whose key the app chooses keeps it" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -91,7 +91,7 @@ struct Country {
 }
 
 test "a change writes only the columns it names, and when it happened" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -124,7 +124,7 @@ test "a change writes only the columns it names, and when it happened" {
 }
 
 test "a change can add to a number" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -159,7 +159,7 @@ struct Gauge {
 }
 
 test "any kind of number can be added to" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -186,7 +186,7 @@ test "any kind of number can be added to" {
 }
 
 test "an upsert adds a row, or changes the one in its way" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -215,7 +215,7 @@ test "an upsert adds a row, or changes the one in its way" {
 }
 
 test "an upsert leaves alone what it doesn't overwrite" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -257,7 +257,7 @@ priv fn failure_of(u: Upsert<Post>) -> Option<sql.Error>
 }
 
 test "an upsert has to say what can be in the way, and what to overwrite" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -278,7 +278,7 @@ test "an upsert has to say what can be in the way, and what to overwrite" {
 }
 
 test "a change that sets nothing only marks the row as changed" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -300,7 +300,7 @@ test "a change that sets nothing only marks the row as changed" {
 }
 
 test "changes and deletions by condition reach exactly the rows it holds for" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -331,7 +331,7 @@ test "changes and deletions by condition reach exactly the rows it holds for" {
 }
 
 test "a condition that says nothing can't change or delete every row" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -354,7 +354,7 @@ test "a condition that says nothing can't change or delete every row" {
 }
 
 test "writes in a transaction are undone with it" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 

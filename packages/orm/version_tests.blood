@@ -15,7 +15,7 @@ const PAGES: str =
     "CREATE TABLE pages (id uuid PRIMARY KEY, path text NOT NULL UNIQUE, title text NOT NULL, version bigint NOT NULL DEFAULT 1)"
 
 test "every change raises the row version" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -58,7 +58,7 @@ priv fn retitle(id: aorta.Id, version: i64) -> i64 needs { sql.Db } fails { sql.
 }
 
 test "a change can expect the version that was read" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -96,7 +96,7 @@ test "a change can expect the version that was read" {
 }
 
 test "a change that expects a version still needs a condition and something to write" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 

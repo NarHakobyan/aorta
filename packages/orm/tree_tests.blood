@@ -18,7 +18,7 @@ priv fn drawn(f: Folder) -> str {
 }
 
 test "a tree answers what is above and below a row" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -62,7 +62,7 @@ test "a tree answers what is above and below a row" {
 }
 
 test "rows that belong to each other in a circle don't go on forever" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 
@@ -100,7 +100,7 @@ struct Comment {
 }
 
 test "a soft-deleted row takes what is below it out of the tree" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let db = TestDatabase.open()?
         defer db.close()?
 

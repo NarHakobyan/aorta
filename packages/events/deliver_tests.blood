@@ -99,7 +99,7 @@ fn deliver_nothing_yet() needs { EventBus, Diary } {
 }
 
 test "a handler can have a transaction of its own" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { TestHost, std.Log.Null } {
         let pool = test_pool()?
         defer pool.close()
         let lines = no_lines()
@@ -162,7 +162,7 @@ fn sell(number: u64) needs { sql.Db, EventBus } fails { sql.Error } {
 }
 
 test "an event handler can run a command, which publishes in turn" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { TestHost, std.Log.Null } {
         let pool = test_pool()?
         defer pool.close()
         let lines = no_lines()
@@ -191,7 +191,7 @@ test "an event handler can run a command, which publishes in turn" {
 }
 
 test "only events of finished transactions count as never delivered" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { TestHost, std.Log.Null } {
         let pool = test_pool()?
         defer pool.close()
         let buffer = log.Ring.Buffer.new(8)

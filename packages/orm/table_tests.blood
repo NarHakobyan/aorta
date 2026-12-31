@@ -64,3 +64,17 @@ test "names, types and rules can be said in an entity" {
 
     assert [i.columns.clone() for i in t.indexes] == [["third", "first"]]
 }
+
+test "a deriver takes the same names as sql" {
+    let longest: str = ""
+    for _ in 0..128 { longest.push("a") }
+
+    for name in [
+        "a", "_", "Post_2", longest.clone(), "${longest}a",
+        "", "2nd", "a b", "a-b", "a.b", "a\"b", "é",
+    ] {
+        assert is_name(name) == (try sql.validate_ident(name)).is_ok()
+    }
+
+    assert is_name("Post_2") && !is_name("2nd")
+}

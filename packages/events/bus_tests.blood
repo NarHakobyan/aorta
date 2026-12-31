@@ -1,7 +1,7 @@
 namespace aorta.events
 
 test "an event waits for its transaction's commit" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { TestHost, std.Log.Null } {
         let pool = test_pool()?
         defer pool.close()
         let lines = no_lines()
@@ -24,7 +24,7 @@ test "an event waits for its transaction's commit" {
 }
 
 test "an event outside a transaction is ready at once" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { TestHost, std.Log.Null } {
         let pool = test_pool()?
         defer pool.close()
         let lines = no_lines()
@@ -40,7 +40,7 @@ test "an event outside a transaction is ready at once" {
 }
 
 test "a rollback forgets the transaction's events and no others" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { TestHost, std.Log.Null } {
         let pool = test_pool()?
         defer pool.close()
         let lines = no_lines()
@@ -64,7 +64,7 @@ test "a rollback forgets the transaction's events and no others" {
 }
 
 test "a commit that fails forgets the events" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { TestHost, std.Log.Null } {
         let pool = test_pool()?
         defer pool.close()
         let lines = no_lines()
@@ -95,7 +95,7 @@ test "a commit that fails forgets the events" {
 }
 
 test "a rollback leaves an independent transaction's events alone" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { TestHost, std.Log.Null } {
         let pool = test_pool()?
         defer pool.close()
         let lines = no_lines()
@@ -139,7 +139,7 @@ fn publish_in_parts() needs { sql.Db, EventBus, Diary } fails { sql.Error } {
 }
 
 test "undoing part of a transaction forgets the events of that part" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { TestHost, std.Log.Null } {
         let pool = test_pool()?
         defer pool.close()
         let lines = no_lines()
@@ -170,7 +170,7 @@ fn publish_while_reading() needs { sql.Db, EventBus, Diary } fails { sql.Error }
 }
 
 test "it works beneath the layers that log queries and forbid writes" {
-    provide { std.sys.Host, std.Log.Null } {
+    provide { TestHost, std.Log.Null } {
         let pool = test_pool()?
         defer pool.close()
         let lines = no_lines()
