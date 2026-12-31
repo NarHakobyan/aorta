@@ -374,14 +374,30 @@ priv const SWAGGER_CSS_HASH: str = "sha384-z/AtSaOHGn5MJ5auAHXUypohywlIWLBZo1jeG
 
 /// A page where people can read and try the document at `json_path`.
 pub fn docs_page(title: str, json_path: str) -> http.Response {
-    let script = "SwaggerUIBundle({ url: ${std.json.encode(json_path)}, dom_id: '#docs', persistAuthorization: true })"
-    let hash = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(script)), .Standard)
-    let page = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width\">\n<title>${title.replace("&", "&amp;").replace("<", "&lt;")}</title>\n<link rel=\"stylesheet\" href=\"$SWAGGER/swagger-ui.css\" integrity=\"$SWAGGER_CSS_HASH\" crossorigin=\"anonymous\">\n</head>\n<body>\n<div id=\"docs\"></div>\n<script src=\"$SWAGGER/swagger-ui-bundle.js\" integrity=\"$SWAGGER_JS_HASH\" crossorigin=\"anonymous\"></script>\n<script>$script</script>\n</body>\n</html>\n"
+    let script = html.Js.raw_trusted(
+        "SwaggerUIBundle({ url: ${html.escape_js_value(json_path)}, dom_id: '#docs', persistAuthorization: true })",
+    )
+    let hash = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(script.as_str())), .Standard)
 
-    http.Response.text(200, page)
-        .with_content_type("text/html; charset=utf-8")
-        .with_header(
-            "Content-Security-Policy",
-            "default-src 'none'; connect-src 'self'; img-src 'self' data:; style-src $SWAGGER/ 'unsafe-inline'; script-src $SWAGGER/ 'sha256-$hash'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
-        )
+    let page = html"""
+        <!doctype html>
+        <html lang="en">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width">
+        <title>$title</title>
+        <link rel="stylesheet" href="$SWAGGER/swagger-ui.css" integrity="$SWAGGER_CSS_HASH" crossorigin="anonymous">
+        </head>
+        <body>
+        <div id="docs"></div>
+        <script src="$SWAGGER/swagger-ui-bundle.js" integrity="$SWAGGER_JS_HASH" crossorigin="anonymous"></script>
+        <script>$script</script>
+        </body>
+        </html>
+        """
+
+    http.Response.html(200, page).with_header(
+        "Content-Security-Policy",
+        "default-src 'none'; connect-src 'self'; img-src 'self' data:; style-src $SWAGGER/ 'unsafe-inline'; script-src $SWAGGER/ 'sha256-$hash'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+    )
 }

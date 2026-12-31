@@ -228,7 +228,7 @@ priv fn next_frame(received: Vec<u8>, mut at: u64) -> Option<Frame> fails { Fail
         }
     }
 
-    let words = [w.clone() for w in line.split(" ") if w != ""]
+    let words = std.text.split_whitespace(line)
     let kind: str = if words.is_empty() { "" } else { std.text.upper(words[0]) }
 
     if kind != "MSG" && kind != "HMSG" {

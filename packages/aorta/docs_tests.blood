@@ -175,7 +175,11 @@ test "a route without its access rule is an error, not a guess" {
 }
 
 test "the page only runs its own script" {
-    let page = docs_page("Library", "/documentation-json")
+    let page = docs_page("Books & <b>more</b>", "/documentation-json")
+    let .Text(text) = page.body else { fail std.NotFound {} }
+    assert text.contains("<title>Books &amp; &lt;b&gt;more&lt;/b&gt;</title>")
+    assert text.contains("url: \"/documentation-json\"")
+
     let policy = page.header("Content-Security-Policy") ?? ""
 
     assert policy.contains("script-src https://cdn.jsdelivr.net/npm/swagger-ui-dist@")

@@ -185,14 +185,7 @@ priv fn tidy(text: str, how: Input.Attrs) -> str {
     if how.compact {
         for mark in [" ", "-", ".", "(", ")"] { out = out.replace(mark, "") }
     } else if !how.multiline {
-        out = std.text.join(
-            [
-                w.clone()
-                for w in out.replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ")
-                if w != ""
-            ],
-            " ",
-        )
+        out = std.text.join(std.text.split_whitespace(out), " ")
     }
 
     if how.bare_link {
